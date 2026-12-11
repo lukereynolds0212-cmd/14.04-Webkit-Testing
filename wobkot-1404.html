@@ -92,22 +92,22 @@ class BInt {
   }
   get i() {
     var h = this.hi | 0;
-    if (h < -0x200000 || h > 0x1fffff) throw new RangeError(this + ' outside safe range');
+    if (h < -0x200000 || h > 0x1fffff) throw new RangeError(this.toString() + ' outside safe range');
     return h * 0x100000000 + this.lo;
   }
   get u() {
-    if (this.hi > 0x1fffff) throw new RangeError(this + ' outside safe range');
+    if (this.hi > 0x1fffff) throw new RangeError(this.toString() + ' outside safe range');
     return this.hi * 0x100000000 + this.lo;
   }
   get d() {
     var hw = this.hi >>> 16;
-    if (hw === 0xffff || hw === 0xfffe) throw new RangeError(this + ' bad double');
+    if (hw === 0xffff || hw === 0xfffe) throw new RangeError(this.toString() + ' bad double');
     BInt.View.setUint32(0, this.lo, true);
     BInt.View.setUint32(4, this.hi, true);
     return BInt.View.getFloat64(0, true);
   }
   toString() { return '0x' + this.hi.toString(16).padStart(8, '0') + this.lo.toString(16).padStart(8, '0'); }
-  [Symbol.toPrimitive](hint) { return hint === 'string' ? this.toString() : this.i; }
+  [Symbol.toPrimitive](hint) { return hint === 'number' ? this.i : this.toString(); }
   cmp(v) { v = v instanceof BInt ? v : new BInt(v); if (this.hi !== v.hi) return this.hi > v.hi ? 1 : -1; if (this.lo !== v.lo) return this.lo > v.lo ? 1 : -1; return 0; }
   gt(v) { return this.cmp(v) > 0; }
   gte(v) { return this.cmp(v) >= 0; }
