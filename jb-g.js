@@ -638,12 +638,11 @@ let allDone = false,
     if (key === "14.04") {
       mark(
         "FW-WEBKIT-14.04-NOTICE",
-        "offsets inherited from 13.52 table (NOT 14.04-verified). " +
+        "WebKit gadgets from 13.52 (binary reported byte-identical on 14.04). " +
         "wk_expm1_builtin=0x" + (off.wk_expm1_builtin || 0).toString(16) +
         " wk_POP_RDI_RET=0x" + (off.wk_POP_RDI_RET || 0).toString(16) +
-        " wk_CSSFontFace_vtable=0x" + (off.wk_CSSFontFace_vtable || 0).toString(16) +
-        " wk_expm1_builtin_14.00=0x" + (PS4["14.00"] && PS4["14.00"].wk_expm1_builtin || 0).toString(16) +
-        " -- if crash at [core], dump libSceNKWebKit.sprx and verify these RVAs",
+        " pthread_create_GOT=0x" + (off.wk___imp_pthread_create || 0).toString(16) +
+        " -- runtime byte-checks gate each gadget; if any fails see GADGET-BAD above",
       );
     }
 

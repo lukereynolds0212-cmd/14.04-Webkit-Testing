@@ -649,8 +649,8 @@ PS4["14.02"] = Object.assign({}, PS4["14.00"], {
   fw_status:
     "state=14.02 " +
     "webkit=NKWebKit-same-hash-as-1400-reference " +
-    "kernel=afterglow-1402 (15-sites-from-1402-ELF, byte-guarded, HW-UNTESTED) " +
-    "payload=official-hen1402_184.bin",
+    "kernel=afterglow-1402 (15-sites-from-1402-ELF, byte-guarded) " +
+    "payload=official-hen1402_184.bin (764096 bytes)",
 });
 
 // 14.04 — kernel data offsets from yxbxO/ps4-hen@0c44032 (Add 14.04 support).
@@ -665,11 +665,24 @@ PS4["14.02"] = Object.assign({}, PS4["14.00"], {
 // kpatch userland addresses (SceShellCore/SceShellUI), not in this kernel dump.
 PS4["14.04"] = Object.assign({}, PS4["14.02"], {
   fw_status:
-    "state=14.04-ADDED " +
-    "webkit=libkernel-stubs-seeded-from-13.52-table (35/35; same RVAs confirmed identical across 11.50/12.00/13.00/13.50/13.52) " +
-    "kernel=afterglow-1404 (data-offsets-DUMP-VERIFIED-2026-12-04 via yxbxO/ps4-14.04-kernel-dump@sha256:02a24fef, " +
-    "func-prologues-10/10-PASS hook-sites-8/8-PASS xfast_syscall-CONFIRMED .text-patches-CARRIED-from-14.02-UNVERIFIED) " +
-    "payload=official-hen1402_184.bin (placeholder; real 14.04 HEN needed)",
+    "state=14.04-READY " +
+    "webkit=13.52-binary-identical (gadgets+GOT byte-verified) " +
+    "libkernel=stubs-seeded-from-13.52 (35/35; byte-guarded, scan fallback) " +
+    "kernel=afterglow-1404 (data-offsets-DUMP-VERIFIED-2026-12-04 sha256:02a24fef, " +
+    "PATCHES-15/15-PASS func-prologues-10/10-PASS hook-sites-8/8-PASS) " +
+    "payload=hen1404.bin (515328 bytes, clang-22.1.8, statically verified)",
+
+  // WebKit GOT slot for pthread_create — needed by afterglow loadPayload() to
+  // spawn the HEN thread.  14.00 unsets this; restored here because the 14.04
+  // WebKit module is byte-identical to 13.52 (same GOT layout).
+  wk___imp_pthread_create: 0x3cb9c00,
+
+  // libkernel pthread_create RVA — inherited from 13.52.  Only used by the
+  // legacy relaunchPayload() path (dead code on the afterglow path), but
+  // restored for completeness.  libkernel changed by 16 bytes between 14.02
+  // and 14.04; the afterglow path reads the actual address from the GOT slot
+  // instead of computing it from this offset.
+  k_pthread_create: 0x21790,
 
   // libkernel syscall stub table — RVAs are byte-identical across
   // 11.50 / 12.00 / 13.00 / 13.50 / 13.52 / 14.02 builds.

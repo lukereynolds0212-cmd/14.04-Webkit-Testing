@@ -1,4 +1,18 @@
 /**
+ * ╔══════════════════════════════════════════════════════════════════════╗
+ * ║  REFERENCE ONLY — THIS FILE IS NOT IMPORTED BY THE EXPLOIT CHAIN   ║
+ * ║                                                                    ║
+ * ║  The main exploit uses ps4_offsets.js, which inherits 13.52 WebKit ║
+ * ║  gadgets for 14.00/14.02/14.04.  The 13.52 values work because    ║
+ * ║  the WebKit binary is byte-identical across those firmwares.       ║
+ * ║                                                                    ║
+ * ║  The offsets below were found by a separate binary analysis and    ║
+ * ║  point to DIFFERENT instances of the same byte patterns.  They     ║
+ * ║  are alternate gadget locations, not corrections.  Do NOT merge    ║
+ * ║  these into ps4_offsets.js without runtime verification — the      ║
+ * ║  13.52 gadgets are the ones the exploit was tested with.           ║
+ * ╚══════════════════════════════════════════════════════════════════════╝
+ *
  * PS4 WebKit exploit offsets for FW 14.02
  * Extracted by binary analysis of libSceNKWebKit.sprx (70,255,992 bytes)
  * SHA256: 48fa2ace61dfb4598f171fe9420a0b0f5ad965e124921819929838fc84ea16bb
