@@ -1240,16 +1240,28 @@ function afterglow_make_karw() {
   if (kq_fd === -1) throw new SyscallError('kqueue');
   logger.debug('kq_fd: ' + kq_fd);
 
-  var root_fd = fn.open.invoke('/dev/apm');
-  if (root_fd === -1) throw new Error('Cannot open /dev/apm');
+  var root_fd = fn.open.invoke('/dev/apm', 2);
+  if (root_fd === -1) {
+    logger.error('open /dev/apm O_RDWR failed, errno=' + errno() + ': ' + strerror());
+    root_fd = fn.open.invoke('/dev/apm', 0);
+    if (root_fd === -1) {
+      throw new SyscallError('Cannot open /dev/apm (tried O_RDWR and O_RDONLY)');
+    }
+  }
   logger.debug('root_fd: ' + root_fd);
 
-  var clone_fd = fn.open.invoke('/dev/apm0');
-  if (clone_fd === -1) throw new Error('Cannot open /dev/apm0');
+  var clone_fd = fn.open.invoke('/dev/apm0', 2);
+  if (clone_fd === -1) {
+    clone_fd = fn.open.invoke('/dev/apm0', 0);
+    if (clone_fd === -1) throw new SyscallError('Cannot open /dev/apm0');
+  }
   logger.debug('clone_fd: ' + clone_fd);
 
-  var clone_fd_alias = fn.open.invoke('/dev/apm0');
-  if (clone_fd_alias === -1) throw new Error('Cannot open /dev/apm0 alias');
+  var clone_fd_alias = fn.open.invoke('/dev/apm0', 2);
+  if (clone_fd_alias === -1) {
+    clone_fd_alias = fn.open.invoke('/dev/apm0', 0);
+    if (clone_fd_alias === -1) throw new SyscallError('Cannot open /dev/apm0 alias');
+  }
   logger.debug('clone_fd_alias: ' + clone_fd_alias);
 
   var evt = kevent_struct.new();
