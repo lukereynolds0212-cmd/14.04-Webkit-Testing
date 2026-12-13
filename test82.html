@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html><head><title>v82 FontFace</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}</style>
+</head><body><script>
+var log = '';
+function p(s) { log += s + '\n'; document.body.textContent = log; }
+p('BUILD:v82 FontFace/FontFaceSet probe');
+
+// Test 1: Basic FontFace/FontFaceSet availability
+p('=== T1: FontFace basics ===');
+try {
+  var ff = new FontFace('test1', 'url(data:font/woff2;base64,AAAA)');
+  p('FontFace: status=' + ff.status + ' family=' + ff.family);
+  p('FontFaceSet: ' + (typeof document.fonts));
+  p('document.fonts.size=' + document.fonts.size);
+  p('FontFaceSet.add: ' + (typeof document.fonts.add));
+  p('FontFaceSet.delete: ' + (typeof document.fonts.delete));
+  p('FontFaceSet.clear: ' + (typeof document.fonts.clear));
+  p('FontFaceSet.forEach: ' + (typeof document.fonts.forEach));
+} catch(e) { p('t1 err: ' + e.message); }
+
+// Test 2: Create many FontFaces + add to set
+p('=== T2: FontFace spray ===');
+try {
+  var fonts = [];
+  var ffs = new FontFaceSet([]);
+  p('empty FFS: ' + (ffs !== undefined));
+} catch(e) {
+  p('FFS ctor err: ' + e.message.substring(0,60));
+}
+try {
+  var NFONTS = 50;
+  var fonts = [];
+  for (var i = 0; i < NFONTS; i++) {
+    var f = new FontFace('spray' + i, 'url(data:font/woff2;base64,AAAA)');
+    fonts.push(f);
+    document.fonts.add(f);
+  }
+  p('sprayed ' + NFONTS + ' fonts, doc.fonts.size=' + document.fonts.size);
+} catch(e) { p('t2 err: ' + e.message.substring(0,60)); }
+
+// Test 3: Change family names (pOOBs4 trigger)
+p('=== T3: family mutation ===');
+try {
+  for (var i = 0; i < fonts.length; i++) {
+    var oldName = fonts[i].family;
+    fonts[i].family = 'mutated' + i;
+  }
+  p('mutated all families, doc.fonts.size=' + document.fonts.size);
+  var found = 0;
+  document.fonts.forEach(function(f) { found++; });
+  p('forEach count=' + found);
+} catch(e) { p('t3 err: ' + e.message.substring(0,60)); }
+
+// Test 4: Delete + re-add pattern (stale ref probe)
+p('=== T4: delete+readd ===');
+try {
+  for (var i = 0; i < fonts.length; i++) {
+    document.fonts.delete(fonts[i]);
+  }
+  p('deleted all, size=' + document.fonts.size);
+  for (var i = 0; i < fonts.length; i++) {
+    fonts[i].family = 'readd' + i;
+    document.fonts.add(fonts[i]);
+  }
+  p('re-added, size=' + document.fonts.size);
+  for (var i = fonts.length - 1; i >= 0; i--) {
+    document.fonts.delete(fonts[i]);
+    fonts[i].family = 'shuffle' + (fonts.length - i);
+    document.fonts.add(fonts[i]);
+  }
+  p('shuffled, size=' + document.fonts.size);
+} catch(e) { p('t4 err: ' + e.message.substring(0,60)); }
+
+// Test 5: FontFaceSet with array constructor + mutation
+p('=== T5: FFS array ctor ===');
+try {
+  var batch = [];
+  for (var i = 0; i < 20; i++) {
+    batch.push(new FontFace('batch' + i, 'url(data:font/woff2;base64,AAAA)'));
+  }
+  try {
+    var ffs2 = new FontFaceSet(batch);
+    p('FFS(array): size=' + ffs2.size);
+    for (var i = 0; i < batch.length; i++) {
+      batch[i].family = 'batchmut' + i;
+    }
+    p('after batch mutate: ffs2.size=' + ffs2.size);
+    var count = 0;
+    ffs2.forEach(function(f) { count++; });
+    p('forEach after mutate: ' + count);
+  } catch(e) { p('FFS array err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t5 err: ' + e.message); }
+
+// Test 6: FontFace load + status transitions
+p('=== T6: load status ===');
+try {
+  var f6 = new FontFace('loadtest', 'url(data:font/woff2;base64,AAAA)');
+  p('pre-load: status=' + f6.status);
+  f6.load().then(function() {
+    p('load resolved: status=' + f6.status);
+  }).catch(function(e) {
+    p('load rejected: status=' + f6.status + ' err=' + e.message.substring(0,40));
+    f6.family = 'postload';
+    p('family change after reject: family=' + f6.family);
+  });
+} catch(e) { p('t6 err: ' + e.message); }
+
+// Test 7: document.fonts.check during mutations
+p('=== T7: fonts.check ===');
+try {
+  var f7 = new FontFace('checkfont', 'url(data:font/woff2;base64,AAAA)');
+  document.fonts.add(f7);
+  p('check before mutate: ' + document.fonts.check('12px checkfont'));
+  f7.family = 'renamed7';
+  p('check old name: ' + document.fonts.check('12px checkfont'));
+  p('check new name: ' + document.fonts.check('12px renamed7'));
+} catch(e) { p('t7 err: ' + e.message.substring(0,60)); }
+
+// Test 8: Rapid create/delete cycles
+p('=== T8: rapid cycles ===');
+try {
+  var crash8 = false;
+  for (var cycle = 0; cycle < 10; cycle++) {
+    var tempFonts = [];
+    for (var j = 0; j < 20; j++) {
+      var tf = new FontFace('cycle' + cycle + '_' + j, 'url(data:font/woff2;base64,AAAA)');
+      document.fonts.add(tf);
+      tempFonts.push(tf);
+    }
+    for (var j = 0; j < tempFonts.length; j++) {
+      tempFonts[j].family = 'cyclemut' + cycle + '_' + j;
+    }
+    for (var j = 0; j < tempFonts.length; j++) {
+      document.fonts.delete(tempFonts[j]);
+    }
+  }
+  p('10 cycles of 20 fonts: OK, size=' + document.fonts.size);
+} catch(e) { p('t8 err: ' + e.message.substring(0,60)); crash8 = true; }
+
+// Test 9: FontFace with unicode-range + family mutation
+p('=== T9: unicode-range ===');
+try {
+  var f9 = new FontFace('urange', 'url(data:font/woff2;base64,AAAA)', {
+    unicodeRange: 'U+0041-005A'
+  });
+  document.fonts.add(f9);
+  p('unicode-range: ' + f9.unicodeRange);
+  f9.family = 'urange_mut';
+  p('after rename: family=' + f9.family + ' range=' + f9.unicodeRange);
+  document.fonts.delete(f9);
+} catch(e) { p('t9 err: ' + e.message.substring(0,60)); }
+
+// Test 10: Multiple FontFaceSets referencing same FontFace
+p('=== T10: shared FontFace ===');
+try {
+  var shared = new FontFace('shared', 'url(data:font/woff2;base64,AAAA)');
+  document.fonts.add(shared);
+  try {
+    var extra1 = new FontFaceSet([shared]);
+    var extra2 = new FontFaceSet([shared]);
+    p('3 sets share 1 font');
+    shared.family = 'shared_mut';
+    p('after mutate: doc.fonts has? forEach check...');
+    var inDoc = false;
+    document.fonts.forEach(function(f) { if (f === shared) inDoc = true; });
+    p('in doc.fonts: ' + inDoc);
+    var inE1 = false;
+    extra1.forEach(function(f) { if (f === shared) inE1 = true; });
+    p('in extra1: ' + inE1);
+    document.fonts.delete(shared);
+    p('deleted from doc.fonts');
+    var inE1b = false;
+    extra1.forEach(function(f) { if (f === shared) inE1b = true; });
+    p('still in extra1 after doc delete: ' + inE1b);
+  } catch(e) { p('FFS ctor err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t10 err: ' + e.message); }
+
+p('=== sync DONE ===');
+setTimeout(function() { p('=== async DONE ==='); }, 1000);
+</script></body></html>
