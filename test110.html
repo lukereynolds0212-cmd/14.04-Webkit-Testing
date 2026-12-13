@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html><head><title>v110 novel vuln</title>
+<style>body{background:#000;color:#0f0;font:11px monospace;white-space:pre-wrap;word-break:break-all}</style>
+</head><body>
+<div id="out"></div>
+<script>
+var o = document.getElementById('out');
+var l = '';
+function p(s) { l += s + '\n'; o.textContent = l; }
+p('BUILD:v110 novel JSC vuln (lightweight)');
+
+// ========================================================
+// T1: Proxy lies about TypedArray length
+// ========================================================
+p('');
+p('=== T1: Proxy length lie ===');
+(function() {
+  try {
+    var real = new Uint32Array(4);
+    real[0] = 0xAAAA; real[1] = 0xBBBB; real[2] = 0xCCCC; real[3] = 0xDDDD;
+    var proxy = new Proxy(real, {
+      get: function(target, prop) {
+        if (prop === 'length') return 100;
+        return target[prop];
+      }
+    });
+    var result = Array.from(proxy);
+    p('T1a: Array.from len=' + result.length);
+    var oob = false;
+    for (var i = 4; i < result.length; i++) {
+      if (result[i] !== undefined) { p('T1a: OOB[' + i + ']=' + result[i]); oob = true; break; }
+    }
+    if (!oob) p('T1a: no OOB (all undefined past 4)');
+
+    var sliced = Array.prototype.slice.call(proxy, 0, 20);
+    p('T1b: slice len=' + sliced.length + ' [4]=' + sliced[4]);
+  } catch(e) { p('T1 err: ' + e.message.substring(0,60)); }
+})();
+
+// ========================================================
+// T2: Revocable Proxy — revoke during sort
+// ========================================================
+p('');
+p('=== T2: Revocable Proxy mid-sort ===');
+(function() {
+  // T2a: revoke during sort comparison
+  try {
+    var arr = [5,3,8,1,9,2,7,4,6,0];
+    var rp = Proxy.revocable(arr, {
+      get: function(target, prop) { return target[prop]; },
+      set: function(target, prop, val) { target[prop] = val; return true; }
+    });
+    var compCount = 0;
+    var revokedAt = -1;
+    try {
+      Array.prototype.sort.call(rp.proxy, function(a, b) {
+        compCount++;
+        if (compCount === 4) { rp.revoke(); revokedAt = compCount; }
+        return a - b;
+      });
+      p('T2a: sort survived revoke! comps=' + compCount + ' arr=' + arr.join(','));
+    } catch(e2) {
+      p('T2a: sort threw at comp ' + revokedAt + ': ' + e2.message.substring(0,50));
+      p('T2a: arr state=' + arr.join(','));
+    }
+  } catch(e) { p('T2a outer: ' + e.message.substring(0,60)); }
+
+  // T2b: revoke during forEach
+  try {
+    var arr2 = [10,20,30,40,50];
+    var rp2 = Proxy.revocable(arr2, {
+      get: function(t, p) { return t[p]; }
+    });
+    var seen = [];
+    try {
+      Array.prototype.forEach.call(rp2.proxy, function(v, i) {
+        seen.push(v);
+        if (i === 2) rp2.revoke();
+      });
+      p('T2b: forEach survived, seen=' + seen.join(','));
+    } catch(e2) {
+      p('T2b: forEach threw at ' + seen.length + ': ' + e2.message.substring(0,50));
+    }
+  } catch(e) { p('T2b outer: ' + e.message.substring(0,60)); }
+
+  // T2c: revoke during splice
+  try {
+    var arr3 = [1,2,3,4,5,6,7,8];
+    var rp3 = Proxy.revocable(arr3, {
+      get: function(t, p) { return t[p]; },
+      set: function(t, p, v) { t[p] = v; return true; },
+      deleteProperty: function(t, p) {
+        if (p === '5') rp3.revoke();
+        delete t[p];
+        return true;
+      }
+    });
+    try {
+      Array.prototype.splice.call(rp3.proxy, 2, 4);
+      p('T2c: splice survived, arr=' + arr3.join(','));
+    } catch(e2) {
+      p('T2c: splice threw: ' + e2.message.substring(0,50));
+      p('T2c: arr state=' + arr3.join(','));
+    }
+  } catch(e) { p('T2c outer: ' + e.message.substring(0,60)); }
+})();
+
+// ========================================================
+// T3: Symbol.species type confusion
+// ========================================================
+p('');
+p('=== T3: Symbol.species confusion ===');
+(function() {
+  // T3a: Species returns TypedArray — objects become numbers?
+  try {
+    class Evil extends Array {
+      static get [Symbol.species]() {
+        return function(len) { return new Float64Array(len); };
+      }
+    }
+    var e = new Evil();
+    e.push({marker: 0xCAFE});
+    e.push({marker: 0xBEEF});
+    e.push(1.1);
+    var mapped = e.map(function(x) { return x; });
+    p('T3a: species->f64 type=' + typeof mapped[0] + ' [0]=' + mapped[0] + ' [1]=' + mapped[1] + ' [2]=' + mapped[2]);
+    if (typeof mapped[0] === 'number' && mapped[0] !== 0) {
+      // Object was coerced to a number — check if it's a pointer
+      var view = new DataView(new ArrayBuffer(8));
+      view.setFloat64(0, mapped[0], true);
+      var hi = view.getUint32(4, true);
+      var lo = view.getUint32(0, true);
+      p('T3a: obj->f64 bits: 0x' + ('00000000' + hi.toString(16)).slice(-8) + ('00000000' + lo.toString(16)).slice(-8));
+      if (hi !== 0 && hi !== 0x7ff80000) p('T3a: !!! POTENTIAL POINTER LEAK !!!');
+    }
+  } catch(e) { p('T3a: ' + e.message.substring(0,60)); }
+
+  // T3b: Species returns smaller array
+  try {
+    class Evil2 extends Array {
+      static get [Symbol.species]() {
+        return function(len) { return new Array(2); }; // smaller than input
+      }
+    }
+    var e2 = new Evil2(1,2,3,4,5);
+    var filtered = e2.filter(function(x) { return true; });
+    p('T3b: species->small filter type=' + typeof filtered + ' len=' + filtered.length);
+    p('T3b: [0]=' + filtered[0] + ' [4]=' + filtered[4]);
+  } catch(e) { p('T3b: ' + e.message.substring(0,60)); }
+
+  // T3c: Species returns object with getter/setter length
+  try {
+    class Evil3 extends Array {
+      static get [Symbol.species]() {
+        return function(len) {
+          var fakeLen = 0;
+          var store = {};
+          return new Proxy({}, {
+            get: function(t, p) {
+              if (p === 'length') return fakeLen;
+              return store[p];
+            },
+            set: function(t, p, v) {
+              if (p === 'length') fakeLen = v;
+              store[p] = v;
+              return true;
+            }
+          });
+        };
+      }
+    }
+    var e3 = new Evil3(1,2,3);
+    var mapped3 = e3.map(function(x) { return x * 2; });
+    p('T3c: species->proxy map [0]=' + mapped3[0] + ' [1]=' + mapped3[1] + ' [2]=' + mapped3[2]);
+  } catch(e) { p('T3c: ' + e.message.substring(0,60)); }
+})();
+
+// ========================================================
+// T4: Prototype pollution during array operations
+// ========================================================
+p('');
+p('=== T4: Prototype mutation mid-op ===');
+(function() {
+  // T4a: Change __proto__ during Array.from
+  try {
+    var calls = 0;
+    var source = {
+      length: 10,
+      0: 'a', 1: 'b', 2: 'c', 3: 'd', 4: 'e', 5: 'f', 6: 'g', 7: 'h', 8: 'i', 9: 'j'
+    };
+    var result = Array.from(source, function(val, idx) {
+      if (idx === 3) {
+        // Modify the source during mapping
+        source.length = 20;
+        source[10] = 'INJECTED';
+        source[15] = 'INJECTED2';
+      }
+      calls++;
+      return val;
+    });
+    p('T4a: Array.from calls=' + calls + ' len=' + result.length + ' [10]=' + result[10]);
+  } catch(e) { p('T4a: ' + e.message.substring(0,60)); }
+
+  // T4b: Modify array.length during copyWithin
+  try {
+    var arr = [1,2,3,4,5,6,7,8];
+    Object.defineProperty(arr, 'length', {
+      get: function() { return 8; },
+      set: function(v) { /* ignore length changes */ }
+    });
+    // This might confuse copyWithin's internal length tracking
+    p('T4b: defineProperty on length failed silently or threw');
+  } catch(e) { p('T4b: ' + e.message.substring(0,60)); }
+
+  // T4c: toString/valueOf abuse during comparison
+  try {
+    var evilObj = {
+      valueOf: function() {
+        // Modify the array being sorted during comparison
+        arr4c.length = 2;
+        return 0;
+      }
+    };
+    var arr4c = [3, evilObj, 1, 4, 1, 5];
+    arr4c.sort();
+    p('T4c: sort with valueOf arr=' + arr4c.join(',') + ' len=' + arr4c.length);
+  } catch(e) { p('T4c: ' + e.message.substring(0,60)); }
+
+  // T4d: Getter on Array.prototype during internal reads
+  try {
+    var origProto = Array.prototype[5];
+    Object.defineProperty(Array.prototype, '5', {
+      get: function() { return 0xDEADBEEF; },
+      configurable: true
+    });
+    var sparse = [0,1,2];
+    sparse[10] = 10;
+    // Reading sparse[5] should hit the prototype getter
+    var v = sparse[5];
+    p('T4d: sparse[5] via proto getter = ' + v + ' (0x' + (v >>> 0).toString(16) + ')');
+    // includes/indexOf might behave differently with proto getter
+    var inc = sparse.includes(0xDEADBEEF);
+    p('T4d: includes(0xDEADBEEF) = ' + inc);
+    delete Array.prototype[5];
+  } catch(e) {
+    try { delete Array.prototype[5]; } catch(e2) {}
+    p('T4d: ' + e.message.substring(0,60));
+  }
+})();
+
+// ========================================================
+// T5: structuredClone with self-modifying objects
+// ========================================================
+p('');
+p('=== T5: structuredClone side effects ===');
+(function() {
+  // T5a: Object with getter that deletes own properties
+  try {
+    var obj = {};
+    var readOrder = [];
+    Object.defineProperty(obj, 'a', { get: function() { readOrder.push('a'); delete obj.c; return 1; }, enumerable: true, configurable: true });
+    Object.defineProperty(obj, 'b', { get: function() { readOrder.push('b'); return 2; }, enumerable: true, configurable: true });
+    Object.defineProperty(obj, 'c', { get: function() { readOrder.push('c'); return 3; }, enumerable: true, configurable: true });
+    var clone = structuredClone(obj);
+    p('T5a: clone=' + JSON.stringify(clone) + ' order=' + readOrder.join(','));
+  } catch(e) { p('T5a: ' + e.message.substring(0,60)); }
+
+  // T5b: Clone array with getter that changes element types
+  try {
+    var arr = [1.1, 2.2, 3.3];
+    Object.defineProperty(arr, '1', {
+      get: function() {
+        arr[0] = {evil: true}; // change double to object
+        arr[2] = {evil: true};
+        return 2.2;
+      },
+      configurable: true
+    });
+    var clone2 = structuredClone(arr);
+    p('T5b: clone type[0]=' + typeof clone2[0] + ' val[0]=' + JSON.stringify(clone2[0]));
+  } catch(e) { p('T5b: ' + e.message.substring(0,60)); }
+
+  // T5c: history.replaceState with getter
+  try {
+    var evil = {};
+    Object.defineProperty(evil, 'x', {
+      get: function() {
+        evil.y = new ArrayBuffer(64); // add property during serialize
+        return 42;
+      },
+      enumerable: true,
+      configurable: true
+    });
+    history.replaceState(evil, '');
+    var state = history.state;
+    p('T5c: replaceState getter x=' + state.x + ' y=' + (state.y ? 'AB(' + state.y.byteLength + ')' : 'missing'));
+    history.replaceState(null, '');
+  } catch(e) { p('T5c: ' + e.message.substring(0,60)); }
+
+  // T5d: postMessage with getter that neuters source
+  try {
+    var ab = new ArrayBuffer(64);
+    var wrapper = {buf: ab};
+    var mc = new MessageChannel();
+    mc.port2.onmessage = function(e) {
+      p('T5d-recv: data.buf byteLen=' + (e.data.buf ? e.data.buf.byteLength : 'null'));
+    };
+    Object.defineProperty(wrapper, 'other', {
+      get: function() {
+        // Try to neuter the ArrayBuffer during serialization by transferring it
+        try {
+          var mc2 = new MessageChannel();
+          mc2.port1.postMessage(ab, [ab]);
+          p('T5d: neutered AB during clone! byteLen=' + ab.byteLength);
+        } catch(e2) { /* expected to fail */ }
+        return 'x';
+      },
+      enumerable: true
+    });
+    mc.port1.postMessage(wrapper);
+    p('T5d: postMessage sent');
+  } catch(e) { p('T5d: ' + e.message.substring(0,60)); }
+})();
+
+// ========================================================
+// T6: Proxy has trap + property access confusion
+// ========================================================
+p('');
+p('=== T6: Proxy has/get confusion ===');
+(function() {
+  // T6a: Proxy where 'has' says yes but 'get' returns different type
+  try {
+    var proxy = new Proxy({}, {
+      has: function(t, p) { return true; }, // everything "exists"
+      get: function(t, p) {
+        if (p === 'length') return 10;
+        if (p === Symbol.iterator) return Array.prototype[Symbol.iterator];
+        return undefined; // but nothing has a value
+      },
+      ownKeys: function() { return ['0','1','2','3','4','5','6','7','8','9']; },
+      getOwnPropertyDescriptor: function(t, p) {
+        return {value: parseInt(p) * 11, writable: true, enumerable: true, configurable: true};
+      }
+    });
+    var result = Array.from(proxy);
+    p('T6a: Array.from proxy len=' + result.length + ' [0]=' + result[0] + ' [5]=' + result[5]);
+    var spread = [...proxy];
+    p('T6a: spread len=' + spread.length);
+  } catch(e) { p('T6a: ' + e.message.substring(0,60)); }
+
+  // T6b: Proxy that changes return type based on access count
+  try {
+    var accessCount = {};
+    var target = {a: 1.1, b: 2.2, c: 3.3};
+    var proxy2 = new Proxy(target, {
+      get: function(t, p) {
+        accessCount[p] = (accessCount[p] || 0) + 1;
+        if (p === 'a' && accessCount[p] === 2) return {evil: true}; // 2nd access returns object
+        return t[p];
+      }
+    });
+    var v1 = proxy2.a; // first: number
+    var v2 = proxy2.a; // second: object
+    p('T6b: 1st=' + typeof v1 + '(' + v1 + ') 2nd=' + typeof v2 + '(' + JSON.stringify(v2) + ')');
+    // JSON.stringify reads properties multiple times
+    accessCount = {};
+    var json = JSON.stringify(proxy2);
+    p('T6b: JSON access counts: ' + JSON.stringify(accessCount));
+    p('T6b: JSON result: ' + json);
+  } catch(e) { p('T6b: ' + e.message.substring(0,60)); }
+})();
+
+// ========================================================
+// T7: RAB + structuredClone interaction
+// ========================================================
+p('');
+p('=== T7: RAB + structuredClone ===');
+(function() {
+  try {
+    var rab = new ArrayBuffer(64, {maxByteLength: 256});
+    var u8 = new Uint8Array(rab);
+    for (var i = 0; i < 64; i++) u8[i] = i;
+
+    // T7a: Clone a RAB
+    try {
+      var clone = structuredClone(rab);
+      p('T7a: cloned RAB byteLen=' + clone.byteLength + ' resizable=' + (clone.resizable || false));
+      var cu8 = new Uint8Array(clone);
+      p('T7a: clone[0]=' + cu8[0] + ' [63]=' + cu8[63]);
+    } catch(e) { p('T7a: ' + e.message.substring(0,60)); }
+
+    // T7b: Clone a view of a RAB
+    try {
+      var view = new Uint8Array(rab, 16, 32);
+      var clone2 = structuredClone(view);
+      p('T7b: cloned view len=' + clone2.length + ' [0]=' + clone2[0]);
+    } catch(e) { p('T7b: ' + e.message.substring(0,60)); }
+
+    // T7c: Resize RAB, then clone — does it clone pre or post resize state?
+    try {
+      rab.resize(32); // shrink
+      var clone3 = structuredClone(rab);
+      p('T7c: shrunk clone byteLen=' + clone3.byteLength);
+      rab.resize(128); // grow
+      var clone4 = structuredClone(rab);
+      p('T7c: grown clone byteLen=' + clone4.byteLength);
+      var cu8b = new Uint8Array(clone4);
+      p('T7c: grown clone[64]=' + cu8b[64] + ' (should be 0 if zeroed on grow)');
+    } catch(e) { p('T7c: ' + e.message.substring(0,60)); }
+
+    // T7d: Transfer a RAB then try to access original
+    try {
+      var rab2 = new ArrayBuffer(64, {maxByteLength: 128});
+      var u8b = new Uint8Array(rab2);
+      u8b[0] = 0xAA;
+      var mc = new MessageChannel();
+      mc.port2.onmessage = function(e) {
+        p('T7d-recv: transferred RAB byteLen=' + e.data.byteLength);
+      };
+      mc.port1.postMessage(rab2, [rab2]);
+      p('T7d: after transfer byteLen=' + rab2.byteLength + ' (0=neutered)');
+      try {
+        rab2.resize(128);
+        p('T7d: RESIZE AFTER NEUTER WORKED! byteLen=' + rab2.byteLength);
+        p('T7d: !!! UAF POTENTIAL !!!');
+      } catch(e2) {
+        p('T7d: resize after neuter threw (safe): ' + e2.message.substring(0,40));
+      }
+    } catch(e) { p('T7d: ' + e.message.substring(0,60)); }
+
+    // T7e: Multiple views on same RAB — resize from one, read from another
+    try {
+      var rab3 = new ArrayBuffer(128, {maxByteLength: 256});
+      var f64 = new Float64Array(rab3);
+      var u32 = new Uint32Array(rab3);
+      f64[0] = 1.1;
+      p('T7e: f64[0]=' + f64[0] + ' u32[0]=0x' + u32[0].toString(16) + ' u32[1]=0x' + u32[1].toString(16));
+      // Shrink below f64 view offset
+      rab3.resize(4); // only 4 bytes — f64 needs 8
+      p('T7e: after shrink f64.length=' + f64.length + ' f64[0]=' + f64[0]);
+      p('T7e: after shrink u32.length=' + u32.length + ' u32[0]=' + u32[0]);
+      rab3.resize(128);
+      p('T7e: after regrow f64[0]=' + f64[0] + ' (NaN=zeroed, 1.1=stale data!)');
+    } catch(e) { p('T7e: ' + e.message.substring(0,60)); }
+  } catch(e) { p('T7 err: ' + e.message.substring(0,60)); }
+})();
+
+// Wait for async
+setTimeout(function() {
+  p('');
+  p('=== ALL DONE ===');
+}, 500);
+</script></body></html>
