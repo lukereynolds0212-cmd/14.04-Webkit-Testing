@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html><head><title>v101 YARR+CSS+ICU</title>
+<style>body{background:#000;color:#0f0;font:11px monospace;white-space:pre-wrap;word-break:break-all}</style>
+</head><body>
+<div id="out"></div>
+<script>
+var o = document.getElementById('out');
+var l = '';
+function p(s) { l += s + '\n'; o.textContent = l; }
+p('BUILD:v101 YARR RegExp + CSS parser + ICU attacks');
+
+// ============================================
+// T1: YARR RegExp interpreter attacks
+// ============================================
+p('');
+p('=== T1: YARR RegExp attacks ===');
+(function() {
+  var tests = 0, survived = 0;
+
+  function tryRegex(name, pattern, flags, input) {
+    tests++;
+    try {
+      var re = new RegExp(pattern, flags);
+      var result = re.exec(input);
+      survived++;
+      return result;
+    } catch(e) {
+      p('T1: ' + name + ' threw: ' + e.message.substring(0,50));
+      survived++;
+      return null;
+    }
+  }
+
+  // Deep nesting — YARR has recursion limits
+  var deep = '';
+  for (var i = 0; i < 200; i++) deep += '(';
+  deep += 'x';
+  for (var i = 0; i < 200; i++) deep += ')';
+  tryRegex('200-deep-groups', deep, '', 'x');
+
+  // Deeply nested alternations
+  var alt = '';
+  for (var i = 0; i < 100; i++) alt += '(?:a|';
+  alt += 'b';
+  for (var i = 0; i < 100; i++) alt += ')';
+  tryRegex('100-nested-alt', alt, '', 'b');
+
+  // Backreferences to nonexistent groups
+  tryRegex('backref-999', '(a)\\999', '', 'a999');
+  tryRegex('backref-loop', '(\\1a)', '', 'a');
+  tryRegex('self-backref', '(?:(\\1))+', '', 'aaa');
+
+  // Lookbehind with variable length
+  tryRegex('lookbehind-var', '(?<=a{1,100})b', '', 'aaab');
+  tryRegex('lookbehind-nested', '(?<=(?<=a)b)c', '', 'abc');
+  tryRegex('lookbehind-backref', '(?<=(a))\\1', '', 'aa');
+
+  // Catastrophic backtracking (limited input)
+  var aaa = '';
+  for (var i = 0; i < 25; i++) aaa += 'a';
+  tryRegex('catastrophic-25', '(a+)+b', '', aaa);
+
+  // Named groups + backreferences
+  tryRegex('named-dup', '(?<x>a)(?<x>b)', '', 'ab');
+  tryRegex('named-backref', '(?<foo>a)\\k<foo>', '', 'aa');
+  tryRegex('named-nonexist', '\\k<nonexistent>', '', 'x');
+
+  // Unicode property escapes
+  tryRegex('unicode-prop', '\\p{Script=Han}', 'u', '一');
+  tryRegex('unicode-emoji', '\\p{Emoji}', 'u', '\u{1F600}');
+  tryRegex('unicode-invalid', '\\p{Invalid_Property}', 'u', 'x');
+
+  // Quantifier edge cases
+  tryRegex('quant-huge', 'a{0,2147483647}', '', 'aaa');
+  tryRegex('quant-overflow', 'a{4294967296}', '', 'a');
+  tryRegex('quant-zero', 'a{0,0}', '', '');
+  tryRegex('quant-reversed', 'a{5,3}', '', 'aaa');
+
+  // Atomic groups / possessive (if supported)
+  tryRegex('atomic', '(?>a+)b', '', 'aaab');
+
+  // RegExp.prototype manipulation
+  try {
+    var re = /test/;
+    Object.defineProperty(re, 'lastIndex', {get: function() { p('T1: lastIndex getter called'); return 0; }});
+    re.exec('test');
+    p('T1: custom lastIndex getter survived');
+  } catch(e) { p('T1: lastIndex: ' + e.message.substring(0,50)); }
+
+  // String.replace with function + regex interaction
+  try {
+    var count = 0;
+    'aaa'.replace(/a/g, function(match, offset, str) {
+      count++;
+      if (count === 2) {
+        // Modify the string during replacement (shouldn't be possible but test)
+        return match + match;
+      }
+      return match;
+    });
+    p('T1: replace-during-replace survived');
+  } catch(e) { p('T1: replace: ' + e.message.substring(0,50)); }
+
+  // RegExp[Symbol.match] override
+  try {
+    var evil = {[Symbol.match]: function(str) { return new ArrayBuffer(100); }};
+    var r = 'test'.match(evil);
+    p('T1: Symbol.match override returned ' + typeof r + ' ' + (r ? r.constructor.name : 'null'));
+  } catch(e) { p('T1: Symbol.match: ' + e.message.substring(0,50)); }
+
+  // RegExp[Symbol.replace] with side effects
+  try {
+    var re2 = /a/g;
+    var callCount = 0;
+    re2[Symbol.replace] = function(str, replacement) {
+      callCount++;
+      if (callCount > 100) return str;
+      return RegExp.prototype[Symbol.replace].call(this, str, replacement);
+    };
+    var r2 = 'aaa'.replace(re2, 'b');
+    p('T1: Symbol.replace override survived, calls=' + callCount);
+  } catch(e) { p('T1: Symbol.replace: ' + e.message.substring(0,50)); }
+
+  // RegExp with very long pattern
+  var longPat = '';
+  for (var i = 0; i < 5000; i++) longPat += 'a?';
+  for (var i = 0; i < 5000; i++) longPat += 'a';
+  var longInput = '';
+  for (var i = 0; i < 5000; i++) longInput += 'a';
+  tryRegex('long-5000', longPat, '', longInput);
+
+  p('T1: ' + survived + '/' + tests + ' survived');
+})();
+
+// ============================================
+// T2: CSS parser edge cases
+// ============================================
+p('');
+p('=== T2: CSS parser attacks ===');
+(function() {
+  var container = document.createElement('div');
+  document.body.appendChild(container);
+  var tests = 0, survived = 0;
+
+  function tryCSS(name, css) {
+    tests++;
+    try {
+      var el = document.createElement('div');
+      container.appendChild(el);
+      el.style.cssText = css;
+      // Force style computation
+      getComputedStyle(el).getPropertyValue('width');
+      survived++;
+    } catch(e) { survived++; }
+  }
+
+  // Deep calc() nesting
+  var calc = 'width: calc(';
+  for (var i = 0; i < 50; i++) calc += '1px + calc(';
+  calc += '1px';
+  for (var i = 0; i < 50; i++) calc += ')';
+  calc += ')';
+  tryCSS('calc-50-deep', calc);
+
+  // CSS variables with long chains
+  var style = document.createElement('style');
+  var varCSS = ':root {';
+  for (var i = 0; i < 100; i++) {
+    varCSS += '--v' + i + ': ' + (i > 0 ? 'var(--v' + (i-1) + ')' : '10px') + '; ';
+  }
+  varCSS += '} .test-var { width: var(--v99); }';
+  style.textContent = varCSS;
+  document.head.appendChild(style);
+  var varEl = document.createElement('div');
+  varEl.className = 'test-var';
+  container.appendChild(varEl);
+  var w = getComputedStyle(varEl).width;
+  p('T2: 100-chain CSS var = ' + w);
+
+  // Circular CSS variables
+  var style2 = document.createElement('style');
+  style2.textContent = '.circ { --a: var(--b); --b: var(--a); width: var(--a); }';
+  document.head.appendChild(style2);
+  var circEl = document.createElement('div');
+  circEl.className = 'circ';
+  container.appendChild(circEl);
+  p('T2: circular var = ' + getComputedStyle(circEl).width);
+
+  // CSS container queries with nesting
+  tryCSS('container-nested', 'container-type: inline-size; container-name: c1');
+
+  // Very long CSS value
+  var longVal = 'box-shadow: ';
+  for (var i = 0; i < 200; i++) longVal += i + 'px ' + i + 'px 1px red, ';
+  longVal += '0px 0px 1px red';
+  tryCSS('200-shadows', longVal);
+
+  // CSS grid with extreme values
+  tryCSS('grid-extreme', 'display:grid; grid-template-columns: repeat(1000, 1fr)');
+  tryCSS('grid-negative', 'display:grid; grid-column: -999 / -1');
+
+  // CSS transform with many operations
+  var transform = 'transform: ';
+  for (var i = 0; i < 100; i++) transform += 'rotate(' + i + 'deg) scale(1.001) ';
+  tryCSS('100-transforms', transform);
+
+  // CSS filter chain
+  var filter = 'filter: ';
+  for (var i = 0; i < 50; i++) filter += 'blur(0.1px) brightness(1.01) ';
+  tryCSS('50-filters', filter);
+
+  // animation with extreme keyframes
+  var style3 = document.createElement('style');
+  var keyframes = '@keyframes extreme { ';
+  for (var i = 0; i <= 100; i++) {
+    keyframes += i + '% { transform: rotate(' + (i*3.6) + 'deg); opacity: ' + (i/100) + '; } ';
+  }
+  keyframes += '}';
+  style3.textContent = keyframes;
+  document.head.appendChild(style3);
+  var animEl = document.createElement('div');
+  animEl.style.cssText = 'animation: extreme 0.001s infinite; width:10px; height:10px; background:red';
+  container.appendChild(animEl);
+  p('T2: 100-keyframe animation created');
+
+  // writing-mode + direction + text-orientation combo
+  tryCSS('writing-combo', 'writing-mode:vertical-rl; direction:rtl; text-orientation:sideways; columns:3; column-gap:0');
+
+  // CSS @layer via style injection
+  var style4 = document.createElement('style');
+  var layers = '';
+  for (var i = 0; i < 50; i++) layers += '@layer l' + i + ' { .x' + i + ' { color: red; } } ';
+  style4.textContent = layers;
+  document.head.appendChild(style4);
+  p('T2: 50 CSS layers created');
+
+  p('T2: ' + survived + '/' + tests + ' survived');
+
+  // Cleanup
+  document.body.removeChild(container);
+})();
+
+// ============================================
+// T3: ICU / Intl attacks
+// ============================================
+p('');
+p('=== T3: ICU/Intl attacks ===');
+(function() {
+  var tests = 0, survived = 0;
+
+  function tryIntl(name, fn) {
+    tests++;
+    try {
+      var r = fn();
+      survived++;
+      return r;
+    } catch(e) {
+      p('T3: ' + name + ': ' + e.message.substring(0,50));
+      survived++;
+      return null;
+    }
+  }
+
+  // Intl.Segmenter with edge cases
+  if (typeof Intl.Segmenter !== 'undefined') {
+    tryIntl('segmenter-emoji', function() {
+      var seg = new Intl.Segmenter('en', {granularity: 'grapheme'});
+      var text = '\u{1F468}‍\u{1F469}‍\u{1F467}‍\u{1F466}'; // family emoji
+      var segments = Array.from(seg.segment(text));
+      p('T3: family emoji segments=' + segments.length);
+      return segments;
+    });
+
+    tryIntl('segmenter-long', function() {
+      var seg = new Intl.Segmenter('en', {granularity: 'word'});
+      var text = '';
+      for (var i = 0; i < 10000; i++) text += 'word ';
+      var segments = Array.from(seg.segment(text));
+      p('T3: 10K word segments=' + segments.length);
+      return segments;
+    });
+
+    tryIntl('segmenter-mixed-scripts', function() {
+      var seg = new Intl.Segmenter('en', {granularity: 'grapheme'});
+      var text = 'Hello世界АБВالعשלוםこんにちは';
+      var segments = Array.from(seg.segment(text));
+      p('T3: mixed scripts segments=' + segments.length);
+      return segments;
+    });
+  }
+
+  // Intl.DateTimeFormat with malicious options
+  tryIntl('dtf-all-options', function() {
+    var dtf = new Intl.DateTimeFormat('en', {
+      weekday:'long', era:'long', year:'numeric', month:'long',
+      day:'numeric', hour:'numeric', minute:'numeric', second:'numeric',
+      fractionalSecondDigits:3, timeZoneName:'long', hourCycle:'h23',
+      calendar:'buddhist', numberingSystem:'thai'
+    });
+    p('T3: complex DTF = ' + dtf.format(new Date()));
+  });
+
+  // Edge case locales
+  var locales = ['und', 'root', 'x-invalid', 'en-u-ca-islamic-civil-nu-arab',
+    'zh-TW-u-ca-roc', 'ja-JP-u-ca-japanese', 'th-TH-u-nu-thai-ca-buddhist',
+    'ar-SA-u-ca-islamic-umalqura', 'he-IL-u-ca-hebrew'];
+  for (var i = 0; i < locales.length; i++) {
+    tryIntl('locale-' + locales[i], function() {
+      var dtf = new Intl.DateTimeFormat(locales[i]);
+      return dtf.format(new Date());
+    });
+  }
+
+  // Extreme date values
+  tryIntl('date-max', function() {
+    var dtf = new Intl.DateTimeFormat('en');
+    p('T3: date-max = ' + dtf.format(new Date(8640000000000000)));
+  });
+  tryIntl('date-min', function() {
+    var dtf = new Intl.DateTimeFormat('en');
+    p('T3: date-min = ' + dtf.format(new Date(-8640000000000000)));
+  });
+  tryIntl('date-nan', function() {
+    var dtf = new Intl.DateTimeFormat('en');
+    p('T3: date-nan = ' + dtf.format(new Date(NaN)));
+  });
+
+  // NumberFormat edge cases
+  tryIntl('nf-huge', function() {
+    var nf = new Intl.NumberFormat('en', {style:'decimal', maximumFractionDigits:20});
+    p('T3: huge num = ' + nf.format(Number.MAX_VALUE));
+  });
+  tryIntl('nf-tiny', function() {
+    var nf = new Intl.NumberFormat('en', {style:'decimal', maximumSignificantDigits:21});
+    p('T3: tiny num = ' + nf.format(Number.MIN_VALUE));
+  });
+  tryIntl('nf-currency-all', function() {
+    var currencies = ['USD','EUR','JPY','CNY','INR','BRL','RUB','KRW','VND','IRR','BHD','KWD','OMR'];
+    for (var i = 0; i < currencies.length; i++) {
+      var nf = new Intl.NumberFormat('en', {style:'currency', currency:currencies[i]});
+      nf.format(123456.789);
+    }
+    p('T3: ' + currencies.length + ' currencies formatted');
+  });
+
+  // Collator with extreme options
+  tryIntl('collator-extreme', function() {
+    var coll = new Intl.Collator('de-DE-u-co-phonebk-kn-true-kf-upper');
+    var arr = ['ä', 'ae', 'z', 'a', 'ü', 'ue', 'ö', 'oe'];
+    arr.sort(coll.compare);
+    p('T3: collator sorted: ' + arr.join(','));
+  });
+
+  // PluralRules
+  tryIntl('plural-edge', function() {
+    var pr = new Intl.PluralRules('ar', {type: 'ordinal'});
+    for (var i = 0; i <= 110; i += 10) {
+      pr.select(i);
+    }
+    p('T3: Arabic plural rules survived');
+  });
+
+  // RelativeTimeFormat
+  if (typeof Intl.RelativeTimeFormat !== 'undefined') {
+    tryIntl('rtf-extreme', function() {
+      var rtf = new Intl.RelativeTimeFormat('en');
+      p('T3: RTF -1e15 = ' + rtf.format(-1e15, 'second'));
+    });
+  }
+
+  // ListFormat
+  if (typeof Intl.ListFormat !== 'undefined') {
+    tryIntl('listfmt-long', function() {
+      var lf = new Intl.ListFormat('en', {style:'long', type:'conjunction'});
+      var items = [];
+      for (var i = 0; i < 1000; i++) items.push('item' + i);
+      var r = lf.format(items);
+      p('T3: 1000-item list len=' + r.length);
+    });
+  }
+
+  // String normalize edge cases
+  tryIntl('normalize-nfkd', function() {
+    var s = '';
+    for (var i = 0; i < 1000; i++) s += String.fromCodePoint(0x0300 + (i % 100)); // combining chars
+    var n = s.normalize('NFKD');
+    p('T3: 1000 combining chars normalized len=' + n.length);
+  });
+
+  p('T3: ' + survived + '/' + tests + ' survived');
+})();
+
+setTimeout(function() { p(''); p('=== ALL DONE ==='); }, 5000);
+</script></body></html>
