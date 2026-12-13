@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html><head><title>v103 ResizableAB+WeakRef</title>
+<style>body{background:#000;color:#0f0;font:11px monospace;white-space:pre-wrap;word-break:break-all}</style>
+</head><body>
+<div id="out"></div>
+<script>
+var o = document.getElementById('out');
+var l = '';
+function p(s) { l += s + '\n'; o.textContent = l; }
+p('BUILD:v103 Resizable ArrayBuffer + WeakRef + GC attacks');
+
+// ============================================
+// T1: Resizable ArrayBuffer edge cases
+// ============================================
+p('');
+p('=== T1: Resizable ArrayBuffer ===');
+(function() {
+  if (typeof ArrayBuffer.prototype.resize === 'undefined') {
+    p('T1: resize NOT available');
+    // Check for transfer
+    if (typeof ArrayBuffer.prototype.transfer === 'undefined') {
+      p('T1: transfer NOT available');
+    }
+    return;
+  }
+
+  // Basic resize
+  try {
+    var rab = new ArrayBuffer(100, {maxByteLength: 1000});
+    p('T1a: created RAB size=' + rab.byteLength + ' max=' + rab.maxByteLength + ' resizable=' + rab.resizable);
+    var u8 = new Uint8Array(rab);
+    u8[0] = 0xAA; u8[99] = 0xBB;
+    p('T1a: before resize u8[0]=' + u8[0] + ' u8[99]=' + u8[99] + ' len=' + u8.length);
+
+    // Grow
+    rab.resize(500);
+    p('T1a: after grow(500) size=' + rab.byteLength + ' u8.len=' + u8.length);
+    p('T1a: u8[0]=' + u8[0] + ' u8[99]=' + u8[99] + ' u8[100]=' + u8[100]);
+
+    // Shrink
+    rab.resize(50);
+    p('T1a: after shrink(50) size=' + rab.byteLength + ' u8.len=' + u8.length);
+    try {
+      var val = u8[99]; // Should this be accessible?
+      p('T1a: u8[99] after shrink = ' + val);
+    } catch(e) { p('T1a: u8[99] err: ' + e.message.substring(0,50)); }
+
+    // Grow back
+    rab.resize(200);
+    p('T1a: after grow(200) size=' + rab.byteLength);
+    p('T1a: u8[99]=' + u8[99] + ' (was 0xBB before shrink)');
+  } catch(e) { p('T1a err: ' + e.message.substring(0,60)); }
+
+  // Multiple views on same RAB
+  try {
+    var rab2 = new ArrayBuffer(100, {maxByteLength: 1000});
+    var u8_2 = new Uint8Array(rab2);
+    var f64_2 = new Float64Array(rab2);
+    var dv = new DataView(rab2);
+
+    u8_2[0] = 0x41; u8_2[1] = 0x42;
+    p('T1b: f64[0]=' + f64_2[0] + ' dv.getUint16(0)=' + dv.getUint16(0));
+
+    // Resize and check if views update
+    rab2.resize(16);
+    p('T1b: after shrink(16) u8.len=' + u8_2.length + ' f64.len=' + f64_2.length + ' dv.byteLen=' + dv.byteLength);
+
+    // Write via DataView at boundary
+    try {
+      dv.setFloat64(8, 3.14);
+      p('T1b: dv.setFloat64(8) ok, dv.getFloat64(8)=' + dv.getFloat64(8));
+    } catch(e) { p('T1b: dv.setFloat64(8): ' + e.message.substring(0,50)); }
+
+    // Write past shrunk boundary via old view ref
+    try {
+      dv.setUint8(20, 0xFF);
+      p('T1b: dv.setUint8(20) AFTER SHRINK = OK!!!');
+    } catch(e) { p('T1b: dv.setUint8(20) blocked (expected)'); }
+
+    rab2.resize(500);
+    p('T1b: after grow(500) u8.len=' + u8_2.length + ' f64.len=' + f64_2.length);
+  } catch(e) { p('T1b err: ' + e.message.substring(0,60)); }
+
+  // Rapid resize cycle
+  try {
+    var rab3 = new ArrayBuffer(100, {maxByteLength: 10000});
+    var views = [];
+    for (var i = 0; i < 10; i++) {
+      views.push(new Uint8Array(rab3));
+      views.push(new Float64Array(rab3));
+      views.push(new DataView(rab3));
+    }
+
+    for (var cycle = 0; cycle < 100; cycle++) {
+      var newSize = Math.floor(Math.random() * 10000) + 8;
+      newSize = newSize - (newSize % 8); // Align to 8 bytes
+      rab3.resize(newSize);
+
+      // Read/write through random view
+      var viewIdx = Math.floor(Math.random() * views.length);
+      var view = views[viewIdx];
+      try {
+        if (view instanceof DataView) {
+          if (view.byteLength > 0) view.getUint8(0);
+        } else {
+          if (view.length > 0) { var tmp = view[0]; view[0] = tmp + 1; }
+        }
+      } catch(e) { /* expected during resize */ }
+    }
+    p('T1c: 100 rapid resize cycles survived');
+  } catch(e) { p('T1c err: ' + e.message.substring(0,60)); }
+
+  // Slice during/after resize
+  try {
+    var rab4 = new ArrayBuffer(100, {maxByteLength: 500});
+    new Uint8Array(rab4).fill(0x42);
+    var sliced = rab4.slice(10, 50);
+    p('T1d: slice(10,50) len=' + sliced.byteLength);
+    rab4.resize(20);
+    var sliced2 = rab4.slice(0);
+    p('T1d: slice after shrink len=' + sliced2.byteLength);
+    // Can we slice beyond current size?
+    try {
+      var sliced3 = rab4.slice(0, 100);
+      p('T1d: slice(0,100) on 20-byte RAB len=' + sliced3.byteLength);
+    } catch(e) { p('T1d: slice beyond: ' + e.message.substring(0,50)); }
+  } catch(e) { p('T1d err: ' + e.message.substring(0,60)); }
+
+  // TypedArray.set across resize
+  try {
+    var rab5 = new ArrayBuffer(100, {maxByteLength: 1000});
+    var src = new Uint8Array([1,2,3,4,5,6,7,8,9,10]);
+    var dst = new Uint8Array(rab5);
+    dst.set(src, 0);
+    p('T1e: set before resize, dst[9]=' + dst[9]);
+    rab5.resize(5);
+    try {
+      dst.set(src, 0);
+      p('T1e: set after shrink to 5 SUCCEEDED with 10-byte src!!!');
+    } catch(e) { p('T1e: set after shrink blocked (expected)'); }
+  } catch(e) { p('T1e err: ' + e.message.substring(0,60)); }
+
+  // Sort a TypedArray backed by RAB then resize
+  try {
+    var rab6 = new ArrayBuffer(40, {maxByteLength: 400});
+    var arr6 = new Uint8Array(rab6);
+    for (var i = 0; i < 40; i++) arr6[i] = 40 - i;
+    arr6.sort();
+    p('T1f: sorted, arr6[0]=' + arr6[0] + ' arr6[39]=' + arr6[39]);
+    rab6.resize(10);
+    try {
+      arr6.sort();
+      p('T1f: sort after shrink, arr6[0]=' + arr6[0] + ' len=' + arr6.length);
+    } catch(e) { p('T1f: sort after shrink: ' + e.message.substring(0,50)); }
+  } catch(e) { p('T1f err: ' + e.message.substring(0,60)); }
+
+  // Resize during sort (via comparator)
+  try {
+    var rab7 = new ArrayBuffer(80, {maxByteLength: 800});
+    var arr7 = new Float64Array(rab7);
+    for (var i = 0; i < 10; i++) arr7[i] = 10 - i;
+    var sortResized = false;
+    try {
+      arr7.sort(function(a, b) {
+        if (!sortResized && rab7.byteLength === 80) {
+          rab7.resize(16); // Shrink during sort!
+          sortResized = true;
+          p('T1g: RESIZED DURING SORT!');
+        }
+        return a - b;
+      });
+      p('T1g: sort with resize survived, len=' + arr7.length);
+    } catch(e) { p('T1g: sort+resize: ' + e.message.substring(0,50)); }
+  } catch(e) { p('T1g err: ' + e.message.substring(0,60)); }
+
+  // Resize during forEach
+  try {
+    var rab8 = new ArrayBuffer(40, {maxByteLength: 400});
+    var arr8 = new Uint8Array(rab8);
+    for (var i = 0; i < 40; i++) arr8[i] = i;
+    var forEachCount = 0;
+    try {
+      arr8.forEach(function(val, idx) {
+        forEachCount++;
+        if (idx === 5) rab8.resize(10); // Shrink during iteration
+      });
+      p('T1h: forEach with resize, count=' + forEachCount + ' len=' + arr8.length);
+    } catch(e) { p('T1h: forEach+resize: ' + e.message.substring(0,50)); }
+  } catch(e) { p('T1h err: ' + e.message.substring(0,60)); }
+
+  // Resize during map
+  try {
+    var rab9 = new ArrayBuffer(80, {maxByteLength: 800});
+    var arr9 = new Float64Array(rab9);
+    for (var i = 0; i < 10; i++) arr9[i] = i;
+    try {
+      var mapped = arr9.map(function(val, idx) {
+        if (idx === 3) rab9.resize(16); // Shrink to 2 float64s
+        return val * 2;
+      });
+      p('T1i: map with resize, mapped.len=' + mapped.length);
+    } catch(e) { p('T1i: map+resize: ' + e.message.substring(0,50)); }
+  } catch(e) { p('T1i err: ' + e.message.substring(0,60)); }
+
+  p('T1: Resizable AB tests done');
+})();
+
+// ============================================
+// T2: Resizable AB + SharedWorker transfer
+// ============================================
+p('');
+p('=== T2: RAB + SharedWorker ===');
+(function() {
+  if (typeof ArrayBuffer.prototype.resize === 'undefined') {
+    p('T2: resize not available, skipping');
+    return;
+  }
+
+  var code = [
+    'onconnect = function(e) {',
+    '  var port = e.ports[0];',
+    '  port.onmessage = function(m) {',
+    '    var d = m.data;',
+    '    if (d.type === "check") {',
+    '      var buf = d.buf;',
+    '      var v = new Uint8Array(buf);',
+    '      port.postMessage({type:"checked", len: buf.byteLength, resizable: buf.resizable || false, v0: v[0]});',
+    '    }',
+    '  };',
+    '  port.start();',
+    '};'
+  ].join('\n');
+
+  var blob = new Blob([code], {type: 'application/javascript'});
+  var url = URL.createObjectURL(blob);
+  var sw = new SharedWorker(url);
+  sw.port.onmessage = function(e) {
+    var d = e.data;
+    if (d.type === 'checked') {
+      p('T2: worker got buf len=' + d.len + ' resizable=' + d.resizable + ' v0=' + d.v0);
+    }
+  };
+  sw.port.start();
+
+  // Try transferring a resizable AB
+  try {
+    var rab = new ArrayBuffer(100, {maxByteLength: 1000});
+    new Uint8Array(rab).fill(0xDD);
+    p('T2a: sending RAB len=' + rab.byteLength + ' resizable=' + rab.resizable);
+    sw.port.postMessage({type:'check', buf: rab}, [rab]);
+    p('T2a: after transfer, local len=' + rab.byteLength);
+  } catch(e) { p('T2a err: ' + e.message.substring(0,60)); }
+
+  // Try sending without transfer (copy)
+  try {
+    var rab2 = new ArrayBuffer(100, {maxByteLength: 1000});
+    new Uint8Array(rab2).fill(0xEE);
+    sw.port.postMessage({type:'check', buf: rab2});
+    // Resize locally after sending copy
+    rab2.resize(10);
+    p('T2b: sent copy then resized locally to ' + rab2.byteLength);
+  } catch(e) { p('T2b err: ' + e.message.substring(0,60)); }
+})();
+
+// ============================================
+// T3: WeakRef + FinalizationRegistry
+// ============================================
+p('');
+p('=== T3: WeakRef + FinalizationRegistry ===');
+(function() {
+  if (typeof WeakRef === 'undefined') { p('T3: NOT AVAILABLE'); return; }
+
+  var cleanupCount = 0;
+  var registry = new FinalizationRegistry(function(heldValue) {
+    cleanupCount++;
+    p('T3: cleanup callback #' + cleanupCount + ' value=' + heldValue);
+  });
+
+  // Register many objects
+  for (var i = 0; i < 100; i++) {
+    var obj = {id: i, data: new ArrayBuffer(1024)};
+    registry.register(obj, 'obj-' + i);
+    if (i < 5) {
+      var ref = new WeakRef(obj);
+    }
+  }
+  // obj goes out of scope here
+
+  // Try to trigger GC by allocating
+  p('T3a: registered 100 objects, forcing allocation pressure...');
+  var pressure = [];
+  for (var i = 0; i < 1000; i++) {
+    pressure.push(new ArrayBuffer(10000));
+  }
+  pressure = null;
+
+  setTimeout(function() {
+    p('T3a: cleanup callbacks so far: ' + cleanupCount);
+  }, 2000);
+
+  // WeakRef deref timing
+  try {
+    var target = {secret: 42};
+    var weakRef = new WeakRef(target);
+    p('T3b: deref before nulling = ' + (weakRef.deref() ? 'alive' : 'collected'));
+    target = null;
+
+    // Allocate to try to trigger GC
+    var tmp = [];
+    for (var i = 0; i < 500; i++) tmp.push(new ArrayBuffer(10000));
+    tmp = null;
+
+    setTimeout(function() {
+      var d = weakRef.deref();
+      p('T3b: deref after GC pressure = ' + (d ? 'alive (secret=' + d.secret + ')' : 'collected'));
+    }, 1000);
+  } catch(e) { p('T3b err: ' + e.message.substring(0,60)); }
+
+  // FinalizationRegistry with complex held values
+  try {
+    var reg2 = new FinalizationRegistry(function(held) {
+      p('T3c: cleanup with held type=' + typeof held + ' ctor=' + (held ? held.constructor.name : 'null'));
+      // Try to access the held value extensively
+      if (held instanceof ArrayBuffer) {
+        var v = new Uint8Array(held);
+        p('T3c: held AB len=' + held.byteLength + ' v[0]=' + v[0]);
+      }
+    });
+
+    // Register with ArrayBuffer as held value
+    var holdBuf = new ArrayBuffer(100);
+    new Uint8Array(holdBuf).fill(0x99);
+    var tempObj = {x: 1};
+    reg2.register(tempObj, holdBuf);
+    tempObj = null;
+
+    // Pressure
+    var tmp2 = [];
+    for (var i = 0; i < 500; i++) tmp2.push(new ArrayBuffer(10000));
+    tmp2 = null;
+  } catch(e) { p('T3c err: ' + e.message.substring(0,60)); }
+
+  // Unregister during callback (if possible)
+  try {
+    var token = {};
+    var reg3 = new FinalizationRegistry(function(held) {
+      p('T3d: callback, trying unregister...');
+      reg3.unregister(token); // Unregister during callback
+      p('T3d: unregister during callback survived');
+    });
+    var tempObj2 = {};
+    reg3.register(tempObj2, 'test', token);
+    tempObj2 = null;
+  } catch(e) { p('T3d err: ' + e.message.substring(0,60)); }
+})();
+
+// ============================================
+// T4: BroadcastChannel
+// ============================================
+p('');
+p('=== T4: BroadcastChannel ===');
+(function() {
+  if (typeof BroadcastChannel === 'undefined') { p('T4: NOT AVAILABLE'); return; }
+
+  try {
+    var ch1 = new BroadcastChannel('test');
+    var ch2 = new BroadcastChannel('test');
+    var received = 0;
+
+    ch2.onmessage = function(e) {
+      received++;
+      if (received <= 3) p('T4: ch2 got: ' + JSON.stringify(e.data).substring(0,60));
+    };
+
+    // Send various types
+    ch1.postMessage('string');
+    ch1.postMessage(42);
+    ch1.postMessage({complex: true, arr: [1,2,3], buf: new ArrayBuffer(10)});
+
+    // Rapid fire
+    for (var i = 0; i < 100; i++) {
+      ch1.postMessage({idx: i});
+    }
+
+    setTimeout(function() {
+      p('T4: total received=' + received);
+      ch1.close();
+      ch2.close();
+    }, 1000);
+  } catch(e) { p('T4 err: ' + e.message.substring(0,60)); }
+})();
+
+setTimeout(function() { p(''); p('=== ALL DONE ==='); }, 6000);
+</script></body></html>
