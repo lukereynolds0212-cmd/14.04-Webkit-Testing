@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html><head><title>v88 intl+bigint</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}</style>
+</head><body>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v88 Intl/BigInt/Proxy attacks');
+
+// T1: Intl.Segmenter with unusual Unicode
+p('=== T1: Intl.Segmenter ===');
+(function() {
+  try {
+    var seg = new Intl.Segmenter('en', { granularity: 'grapheme' });
+    // Test with complex Unicode: emoji sequences, ZWJ, regional indicators, etc.
+    var tests = [
+      '👨‍👩‍👧‍👦', // family emoji
+      '🏴󠁧󠁢󠁳󠁣󠁴󠁿', // Scotland flag
+      'À́̂̃̄̅̆̇̈̉̊̋̌̍̎̏', // 16 combining marks
+      'กิ้่', // Thai with tone marks
+      '​​​​​​​​​​', // 10 zero-width spaces
+    ];
+    for (var i = 0; i < tests.length; i++) {
+      var segments = Array.from(seg.segment(tests[i]));
+      p('T1[' + i + ']: ' + segments.length + ' graphemes from ' + tests[i].length + ' code units');
+    }
+
+    // Test with very long combining sequences
+    var longCombining = 'A';
+    for (var i = 0; i < 200; i++) longCombining += '̀';
+    var segs = Array.from(seg.segment(longCombining));
+    p('T1: 200 combining: ' + segs.length + ' graphemes');
+
+    // Word segmentation
+    var wordSeg = new Intl.Segmenter('en', { granularity: 'word' });
+    var words = Array.from(wordSeg.segment('Hello World 123'));
+    p('T1: word segments=' + words.length);
+
+    // Sentence segmentation
+    var sentSeg = new Intl.Segmenter('en', { granularity: 'sentence' });
+    var sents = Array.from(sentSeg.segment('Hello. World! How? Fine.'));
+    p('T1: sentence segments=' + sents.length);
+  } catch(e) { p('T1 err: ' + e.message.substring(0,50)); }
+})();
+
+// T2: Intl.Segmenter with Proxy string
+p('=== T2: Segmenter + Proxy ===');
+(function() {
+  try {
+    var seg = new Intl.Segmenter('en', { granularity: 'grapheme' });
+    // Can we pass a Proxy as the string argument?
+    var calls = 0;
+    var proxyStr = new Proxy(new String('hello'), {
+      get: function(target, prop) {
+        calls++;
+        if (prop === Symbol.toPrimitive) return function() { return 'intercepted'; };
+        return target[prop];
+      }
+    });
+    try {
+      var segs = Array.from(seg.segment(proxyStr));
+      p('T2: proxy string segments=' + segs.length + ' calls=' + calls);
+    } catch(e) { p('T2: proxy err: ' + e.message.substring(0,50)); }
+  } catch(e) { p('T2 err: ' + e.message.substring(0,50)); }
+})();
+
+// T3: BigInt — type confusion with Number
+p('=== T3: BigInt confusion ===');
+(function() {
+  try {
+    var big = BigInt('0x4141414141414141');
+    p('T3: big=' + big.toString(16));
+
+    // BigInt in TypedArray operations
+    try {
+      var ba = new BigInt64Array(4);
+      ba[0] = BigInt('0x4141414141414141');
+      ba[1] = BigInt('0x4242424242424242');
+      p('T3: BigInt64Array[0]=' + ba[0].toString(16));
+      p('T3: BigInt64Array.buffer.byteLength=' + ba.buffer.byteLength);
+
+      // View same buffer as Uint8Array
+      var u8 = new Uint8Array(ba.buffer);
+      p('T3: u8[0..7]=' + Array.from(u8.subarray(0,8)).map(function(x){return x.toString(16)}).join(','));
+
+      // BigUint64Array
+      var bua = new BigUint64Array(4);
+      bua[0] = BigInt('0xdeadbeefcafebabe');
+      p('T3: BigUint64Array[0]=' + bua[0].toString(16));
+      var u8b = new Uint8Array(bua.buffer);
+      p('T3: bua u8[0..7]=' + Array.from(u8b.subarray(0,8)).map(function(x){return x.toString(16)}).join(','));
+    } catch(e) { p('T3: BigIntTA err: ' + e.message.substring(0,50)); }
+
+    // BigInt64Array.from with valueOf trick
+    try {
+      var evil = { valueOf: function() { return BigInt(42); } };
+      var arr = BigInt64Array.from([evil, evil]);
+      p('T3: BigInt64Array.from valueOf: ' + arr[0]);
+    } catch(e) { p('T3: from valueOf err: ' + e.message.substring(0,50)); }
+
+    // Can we confuse BigInt64Array.set with regular values?
+    try {
+      var ba2 = new BigInt64Array(4);
+      ba2.set([1n, 2n, 3n]);
+      p('T3: set with bigint literals OK');
+    } catch(e) { p('T3: set err: ' + e.message.substring(0,50)); }
+
+    // Sort BigInt64Array with custom comparator
+    try {
+      var ba3 = new BigInt64Array([3n, 1n, 4n, 1n, 5n]);
+      ba3.sort(function(a, b) { return Number(a - b); });
+      p('T3: sorted: ' + Array.from(ba3).join(','));
+    } catch(e) { p('T3: sort err: ' + e.message.substring(0,50)); }
+  } catch(e) { p('T3 err: ' + e.message.substring(0,50)); }
+})();
+
+// T4: Proxy wrapping ArrayBuffer — internal slot bypass attempts
+p('=== T4: Proxy + AB internal slots ===');
+(function() {
+  var ab = new ArrayBuffer(64);
+  var proxy = new Proxy(ab, {
+    get: function(target, prop) {
+      if (prop === 'byteLength') return 1024; // lie about size
+      return Reflect.get(target, prop);
+    }
+  });
+
+  p('T4: proxy.byteLength=' + proxy.byteLength);
+  p('T4: real ab.byteLength=' + ab.byteLength);
+
+  // Try to create TypedArray from proxy AB
+  try {
+    var u8 = new Uint8Array(proxy);
+    p('T4: Uint8Array(proxy) length=' + u8.length + ' byteLength=' + u8.byteLength);
+  } catch(e) { p('T4: Uint8Array(proxy) err: ' + e.message.substring(0,50)); }
+
+  // Try DataView from proxy AB
+  try {
+    var dv = new DataView(proxy);
+    p('T4: DataView(proxy) byteLength=' + dv.byteLength);
+  } catch(e) { p('T4: DataView(proxy) err: ' + e.message.substring(0,50)); }
+
+  // Proxy wrapping TypedArray
+  var u8real = new Uint8Array(16);
+  for (var i = 0; i < 16; i++) u8real[i] = i;
+  var taProxy = new Proxy(u8real, {
+    get: function(target, prop) {
+      if (prop === 'length') return 1024;
+      if (prop === 'byteLength') return 1024;
+      return Reflect.get(target, prop);
+    }
+  });
+
+  // Try to use proxy TA as source for another TA
+  try {
+    var u8copy = new Uint8Array(taProxy);
+    p('T4: Uint8Array(taProxy) length=' + u8copy.length);
+    p('T4: copied[0..3]=' + u8copy[0] + ',' + u8copy[1] + ',' + u8copy[2] + ',' + u8copy[3]);
+  } catch(e) { p('T4: copy from proxy err: ' + e.message.substring(0,50)); }
+
+  // Try TypedArray.prototype.set with proxy source
+  try {
+    var dest = new Uint8Array(32);
+    dest.set(taProxy);
+    p('T4: set from taProxy, dest.length=' + dest.length);
+  } catch(e) { p('T4: set proxy err: ' + e.message.substring(0,50)); }
+
+  // Proxy wrapping DataView
+  var dvReal = new DataView(new ArrayBuffer(16));
+  var dvProxy = new Proxy(dvReal, {
+    get: function(target, prop) {
+      if (prop === 'byteLength') return 1024;
+      if (prop === 'buffer') return new ArrayBuffer(1024);
+      return Reflect.get(target, prop);
+    }
+  });
+  try {
+    var val = dvProxy.getUint32(0);
+    p('T4: dvProxy.getUint32(0)=' + val);
+    dvProxy.setUint32(0, 0xdeadbeef);
+    p('T4: dvProxy.setUint32 OK');
+    // Try to read past real buffer boundary
+    try {
+      var oob = dvProxy.getUint32(100);
+      p('T4: dvProxy.getUint32(100)=' + oob + ' OOB READ?');
+    } catch(e) { p('T4: dvProxy OOB: ' + e.message.substring(0,50)); }
+  } catch(e) { p('T4: dvProxy err: ' + e.message.substring(0,50)); }
+})();
+
+// T5: Proxy as argument to structuredClone
+p('=== T5: structuredClone Proxy ===');
+(function() {
+  try {
+    var obj = { a: 1, b: 'hello' };
+    var proxy = new Proxy(obj, {
+      get: function(target, prop) {
+        p('T5: clone accessing ' + String(prop));
+        return Reflect.get(target, prop);
+      },
+      ownKeys: function(target) {
+        p('T5: clone enumerating keys');
+        return Reflect.ownKeys(target);
+      },
+      getOwnPropertyDescriptor: function(target, prop) {
+        p('T5: clone getting descriptor ' + String(prop));
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      }
+    });
+    var cloned = structuredClone(proxy);
+    p('T5: cloned: ' + JSON.stringify(cloned));
+  } catch(e) { p('T5: err: ' + e.message.substring(0,50)); }
+})();
+
+// T6: navigator.locks
+p('=== T6: Web Locks ===');
+(function() {
+  try {
+    navigator.locks.request('test-lock', function(lock) {
+      p('T6: acquired lock: ' + lock.name + ' mode=' + lock.mode);
+      return new Promise(function(resolve) {
+        // Try to acquire same lock (should wait)
+        var contested = false;
+        navigator.locks.request('test-lock', { ifAvailable: true }, function(lock2) {
+          p('T6: 2nd lock: ' + (lock2 ? lock2.name : 'null'));
+          contested = lock2 === null;
+          p('T6: contested=' + contested);
+          return Promise.resolve();
+        });
+
+        // Query locks
+        navigator.locks.query().then(function(state) {
+          p('T6: held=' + state.held.length + ' pending=' + state.pending.length);
+          resolve();
+        });
+      });
+    });
+  } catch(e) { p('T6 err: ' + e.message.substring(0,50)); }
+})();
+
+// T7: CSS container query invalidation
+p('=== T7: container queries ===');
+(function() {
+  var style = document.createElement('style');
+  style.textContent = [
+    '.container { container-type: inline-size; width: 300px; }',
+    '@container (min-width: 200px) { .child { background: lime; } }',
+    '@container (max-width: 100px) { .child { background: red; } }',
+  ].join('\n');
+  document.head.appendChild(style);
+
+  var container = document.createElement('div');
+  container.className = 'container';
+  var child = document.createElement('div');
+  child.className = 'child';
+  child.style.cssText = 'width:50px;height:50px';
+  child.textContent = 'test';
+  container.appendChild(child);
+  document.body.appendChild(container);
+
+  void child.offsetWidth;
+  p('T7: at 300px, bg=' + getComputedStyle(child).backgroundColor);
+
+  // Rapid resize
+  for (var i = 0; i < 50; i++) {
+    container.style.width = (50 + i * 10) + 'px';
+    void child.offsetWidth;
+  }
+  p('T7: after 50 resizes, bg=' + getComputedStyle(child).backgroundColor);
+
+  // Remove child during container resize
+  container.style.width = '80px';
+  container.removeChild(child);
+  void container.offsetWidth;
+  container.appendChild(child);
+  container.style.width = '300px';
+  void child.offsetWidth;
+  p('T7: remove/re-add during resize, bg=' + getComputedStyle(child).backgroundColor);
+
+  document.body.removeChild(container);
+  document.head.removeChild(style);
+  p('T7: done');
+})();
+
+// T8: Dialog element
+p('=== T8: dialog ===');
+(function() {
+  try {
+    var dialog = document.createElement('dialog');
+    dialog.textContent = 'test dialog';
+    document.body.appendChild(dialog);
+    p('T8: dialog created, open=' + dialog.open);
+
+    if (typeof dialog.showModal === 'function') {
+      dialog.showModal();
+      p('T8: showModal, open=' + dialog.open);
+
+      // Remove from DOM while modal
+      document.body.removeChild(dialog);
+      p('T8: removed while modal, open=' + dialog.open);
+
+      // Re-add and try to interact
+      document.body.appendChild(dialog);
+      try {
+        dialog.close('result');
+        p('T8: close result=' + dialog.returnValue);
+      } catch(e) { p('T8: close err: ' + e.message.substring(0,40)); }
+
+      // Show again
+      try {
+        dialog.showModal();
+        dialog.close();
+        p('T8: show/close cycle OK');
+      } catch(e) { p('T8: reshow err: ' + e.message.substring(0,40)); }
+    } else { p('T8: no showModal'); }
+
+    if (dialog.parentNode) document.body.removeChild(dialog);
+  } catch(e) { p('T8 err: ' + e.message.substring(0,50)); }
+})();
+
+setTimeout(function() { p('=== ALL DONE ==='); }, 2000);
+</script></body></html>
