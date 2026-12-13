@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html><head><title>v75 mini</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}</style>
+</head><body><script>
+var log = '';
+function p(s) { log += s + '\n'; document.body.textContent = log; }
+p('BUILD:v75mini');
+p('UA: ' + navigator.userAgent);
+
+// Test 1: crypto.getRandomValues on RC U8->I32
+p('=== T1: crypto.gRV U8->I32 ===');
+try {
+  var rc = Reflect.construct(Uint8Array, [100], Int32Array);
+  for (var i = 0; i < 100; i++) rc[i] = 0;
+  try {
+    crypto.getRandomValues(rc);
+    p('gRV OK! buf[0]=0x' + rc[0].toString(16) + ' buf[99]=0x' + rc[99].toString(16));
+    p('bufByteLen=' + rc.buffer.byteLength);
+  } catch(e) { p('gRV err: ' + e.message); }
+} catch(e) { p('t1 err: ' + e.message); }
+
+// Test 2: crypto.getRandomValues on RC U8->F64
+p('=== T2: crypto.gRV U8->F64 ===');
+try {
+  var rc2 = Reflect.construct(Uint8Array, [100], Float64Array);
+  for (var i = 0; i < 100; i++) rc2[i] = 0;
+  try {
+    crypto.getRandomValues(rc2);
+    p('gRV F64 OK! buf[0]=0x' + rc2[0].toString(16));
+  } catch(e) { p('gRV F64 err: ' + e.message); }
+} catch(e) { p('t2 err: ' + e.message); }
+
+// Test 3: TextEncoder.encodeInto on RC
+p('=== T3: TextEncoder ===');
+try {
+  if (typeof TextEncoder === 'undefined') { p('no TextEncoder'); }
+  else {
+    var enc = new TextEncoder();
+    var rc3 = Reflect.construct(Uint8Array, [100], Int32Array);
+    for (var i = 0; i < 100; i++) rc3[i] = 0;
+    var s = '';
+    for (var i = 0; i < 50; i++) s += 'AAAABBBB';
+    var r = enc.encodeInto(s, rc3);
+    p('encodeInto: read=' + r.read + ' written=' + r.written);
+    if (r.written > 100) p('*** OOB! ***');
+  }
+} catch(e) { p('t3 err: ' + e.message); }
+
+// Test 4: DataView after structuredClone transfer
+p('=== T4: DV after transfer ===');
+try {
+  var ab = new ArrayBuffer(100);
+  var u8 = new Uint8Array(ab);
+  for (var i = 0; i < 100; i++) u8[i] = i;
+  var dv = new DataView(ab);
+  p('pre: dv[0]=' + dv.getUint8(0) + ' byteLen=' + dv.byteLength);
+  var cloned = structuredClone(u8, { transfer: [ab] });
+  p('ab.byteLength=' + ab.byteLength);
+  try {
+    p('*** DV AFTER DETACH: ' + dv.getUint8(0) + ' ***');
+  } catch(e) { p('DV detached: ' + e.message.substring(0,60)); }
+} catch(e) { p('t4 err: ' + e.message); }
+
+// Test 5: AB prototype spoofing
+p('=== T5: AB proto ===');
+try {
+  var ab2 = new ArrayBuffer(100);
+  Object.setPrototypeOf(ab2, { get byteLength() { return 1000; } });
+  p('AB byteLength=' + ab2.byteLength);
+  try {
+    var u = new Uint8Array(ab2);
+    p('U8(ab): len=' + u.length);
+  } catch(e) { p('U8 err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t5 err: ' + e.message); }
+
+// Test 6: Proxy as this for TA.set
+p('=== T6: Proxy this ===');
+try {
+  var real = new Uint8Array(10);
+  var big = new Uint8Array(100);
+  for (var i = 0; i < 100; i++) big[i] = 0x41;
+  var proxy = new Proxy(real, {
+    get: function(t, p) {
+      if (p === 'length') return 100;
+      return t[p];
+    }
+  });
+  try {
+    Uint8Array.prototype.set.call(proxy, big);
+    p('proxy.set OK! real[0]=' + real[0] + ' real[9]=' + real[9]);
+  } catch(e) { p('proxy.set err: ' + e.message.substring(0,80)); }
+} catch(e) { p('t6 err: ' + e.message); }
+
+// Test 7: Reflect.construct DataView
+p('=== T7: RC DataView ===');
+try {
+  var ab3 = new ArrayBuffer(10);
+  var rcdv = Reflect.construct(DataView, [ab3], Float64Array);
+  p('instanceof DV=' + (rcdv instanceof DataView) + ' F64=' + (rcdv instanceof Float64Array));
+  try {
+    p('byteLen=' + rcdv.byteLength + ' BPE=' + rcdv.BYTES_PER_ELEMENT);
+    rcdv.setUint8(0, 0x42);
+    p('setUint8 OK: ' + rcdv.getUint8(0));
+  } catch(e) { p('RC DV err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t7 err: ' + e.message); }
+
+// Test 8: WebSocket
+p('=== T8: WebSocket ===');
+try {
+  p('WebSocket=' + (typeof WebSocket !== 'undefined'));
+} catch(e) { p('t8 err: ' + e.message); }
+
+p('=== DONE ===');
+</script></body></html>
