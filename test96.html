@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html><head><title>v96 Sony API probe</title>
+<style>body{background:#000;color:#0f0;font:11px monospace;white-space:pre-wrap;word-break:break-all}</style>
+</head><body>
+<div id="out"></div>
+<script>
+var o = document.getElementById('out');
+var l = '';
+function p(s) { l += s + '\n'; o.textContent = l; }
+p('BUILD:v96 Sony-specific API enumeration');
+p('');
+
+// Standard WebKit/browser properties to EXCLUDE
+var stdWindow = ['location','document','navigator','screen','history','localStorage','sessionStorage',
+'console','performance','crypto','fetch','XMLHttpRequest','WebSocket','Worker','MessageChannel',
+'Promise','Symbol','Proxy','Reflect','Map','Set','WeakMap','WeakRef','FinalizationRegistry',
+'Array','Object','Function','String','Number','Boolean','RegExp','Date','Math','JSON','Error',
+'TypeError','RangeError','SyntaxError','ReferenceError','URIError','EvalError',
+'Int8Array','Uint8Array','Int16Array','Uint16Array','Int32Array','Uint32Array',
+'Float32Array','Float64Array','BigInt64Array','BigUint64Array','ArrayBuffer','DataView',
+'Blob','File','FileReader','FormData','Headers','Request','Response','URL','URLSearchParams',
+'Event','CustomEvent','MouseEvent','KeyboardEvent','FocusEvent','InputEvent','CompositionEvent',
+'MutationObserver','IntersectionObserver','ResizeObserver','PerformanceObserver',
+'HTMLElement','HTMLDivElement','HTMLSpanElement','HTMLInputElement','HTMLFormElement',
+'SVGElement','SVGSVGElement','Element','Node','Document','DocumentFragment','Text','Comment',
+'Range','Selection','NodeIterator','TreeWalker','DOMParser','XMLSerializer',
+'CSSStyleDeclaration','CSSStyleSheet','CSSRule','StyleSheet','MediaQueryList',
+'setTimeout','setInterval','clearTimeout','clearInterval','requestAnimationFrame',
+'cancelAnimationFrame','queueMicrotask','structuredClone','btoa','atob','eval',
+'parseInt','parseFloat','isNaN','isFinite','encodeURI','decodeURI','encodeURIComponent',
+'decodeURIComponent','escape','unescape','alert','confirm','prompt','open','close',
+'print','focus','blur','scroll','scrollTo','scrollBy','getComputedStyle','matchMedia',
+'requestIdleCallback','cancelIdleCallback','createImageBitmap',
+'addEventListener','removeEventListener','dispatchEvent','postMessage',
+'innerWidth','innerHeight','outerWidth','outerHeight','screenX','screenY',
+'scrollX','scrollY','pageXOffset','pageYOffset','devicePixelRatio',
+'self','window','top','parent','frames','length','name','opener',
+'closed','status','defaultStatus','origin','isSecureContext','crossOriginIsolated',
+'Intl','globalThis','BigInt','CSS','FontFace','Path2D','TextDecoder','TextEncoder',
+'AbortController','AbortSignal','BroadcastChannel','ReadableStream','WritableStream',
+'TransformStream','CompressionStream','DecompressionStream','Atomics',
+'Animation','KeyframeEffect','AnimationEffect','AnimationTimeline',
+'Image','Audio','Option','CanvasRenderingContext2D','CanvasGradient','CanvasPattern',
+'EventSource','CloseEvent','ErrorEvent','MessageEvent','ProgressEvent','StorageEvent',
+'DOMException','DOMRect','DOMRectReadOnly','DOMPoint','DOMPointReadOnly','DOMMatrix',
+'HTMLCanvasElement','HTMLImageElement','HTMLVideoElement','HTMLAudioElement',
+'HTMLIFrameElement','HTMLAnchorElement','HTMLButtonElement','HTMLSelectElement',
+'HTMLTextAreaElement','HTMLTableElement','HTMLTableRowElement','HTMLTableCellElement',
+'NodeList','HTMLCollection','NamedNodeMap','DOMTokenList','DOMStringMap',
+'undefined','NaN','Infinity'];
+
+var stdNav = ['userAgent','appVersion','platform','product','vendor','vendorSub',
+'appName','appCodeName','language','languages','onLine','cookieEnabled',
+'hardwareConcurrency','maxTouchPoints','connection','geolocation',
+'mediaDevices','serviceWorker','credentials','permissions','locks',
+'storage','clipboard','getBattery','sendBeacon','vibrate',
+'productSub','doNotTrack','javaEnabled','mimeTypes','plugins','webdriver'];
+
+// T1: Non-standard window properties
+p('=== T1: Non-standard window properties ===');
+var nonStd = [];
+var allWin = [];
+try {
+  for (var k in window) { allWin.push(k); }
+  var ownProps = Object.getOwnPropertyNames(window);
+  for (var i = 0; i < ownProps.length; i++) {
+    if (allWin.indexOf(ownProps[i]) === -1) allWin.push(ownProps[i]);
+  }
+} catch(e) { p('enum err: ' + e.message); }
+
+for (var i = 0; i < allWin.length; i++) {
+  if (stdWindow.indexOf(allWin[i]) === -1 && allWin[i].indexOf('webkit') === -1 &&
+      allWin[i].indexOf('WebKit') === -1 && allWin[i].indexOf('HTML') === -1 &&
+      allWin[i].indexOf('SVG') === -1 && allWin[i].indexOf('CSS') === -1 &&
+      allWin[i].indexOf('on') !== 0 && allWin[i][0] !== '_') {
+    var typ = 'unknown';
+    try { typ = typeof window[allWin[i]]; } catch(e) { typ = 'getter-err'; }
+    if (typ !== 'undefined') {
+      nonStd.push(allWin[i] + ':' + typ);
+    }
+  }
+}
+p('Total window props: ' + allWin.length);
+p('Non-standard (filtered): ' + nonStd.length);
+for (var i = 0; i < nonStd.length; i++) { p('  ' + nonStd[i]); }
+
+// T2: Non-standard navigator properties
+p('');
+p('=== T2: Non-standard navigator properties ===');
+var navNonStd = [];
+try {
+  var navProps = Object.getOwnPropertyNames(Object.getPrototypeOf(navigator));
+  for (var i = 0; i < navProps.length; i++) {
+    if (stdNav.indexOf(navProps[i]) === -1 && navProps[i].indexOf('webkit') === -1) {
+      var val = 'unknown';
+      try { val = typeof navigator[navProps[i]]; } catch(e) { val = 'getter-err'; }
+      navNonStd.push(navProps[i] + ':' + val);
+    }
+  }
+} catch(e) { p('nav enum err: ' + e.message); }
+p('Non-standard navigator: ' + navNonStd.length);
+for (var i = 0; i < navNonStd.length; i++) { p('  ' + navNonStd[i]); }
+
+// T3: PlayStation-specific searches
+p('');
+p('=== T3: PlayStation keyword search ===');
+var psKeywords = ['playstation','PlayStation','sony','Sony','ps4','PS4','psn','PSN',
+'sce','SCE','orbis','Orbis','ORBIS','trophy','Trophy','store','Store',
+'controller','gamepad','dualshock','DualShock','share','Share',
+'party','Party','message','Message','notification','Notification',
+'NpCommerceDialog','NpTrophy','NpProfile','NpSns','SceNet','SceKernel',
+'scePad','sceNet','sceKernel','system','System'];
+
+for (var i = 0; i < psKeywords.length; i++) {
+  var kw = psKeywords[i];
+  if (typeof window[kw] !== 'undefined') {
+    p('  window.' + kw + ' = ' + typeof window[kw]);
+  }
+  try {
+    if (typeof navigator[kw] !== 'undefined') {
+      p('  navigator.' + kw + ' = ' + typeof navigator[kw]);
+    }
+  } catch(e) {}
+}
+
+// T4: Check for Gamepad API
+p('');
+p('=== T4: Gamepad/Input APIs ===');
+p('Gamepad API: ' + (typeof navigator.getGamepads));
+p('GamepadEvent: ' + (typeof GamepadEvent));
+p('Gamepad: ' + (typeof Gamepad));
+try {
+  var gp = navigator.getGamepads();
+  p('getGamepads() returned: ' + (gp ? gp.length + ' slots' : 'null'));
+  if (gp) {
+    for (var i = 0; i < gp.length; i++) {
+      if (gp[i]) p('  pad[' + i + ']: ' + gp[i].id + ' buttons=' + gp[i].buttons.length + ' axes=' + gp[i].axes.length);
+    }
+  }
+} catch(e) { p('getGamepads err: ' + e.message); }
+
+// T5: Process model detection
+p('');
+p('=== T5: Process model ===');
+p('ServiceWorker: ' + (typeof navigator.serviceWorker));
+p('SharedWorker: ' + (typeof SharedWorker));
+p('SharedArrayBuffer: ' + (typeof SharedArrayBuffer));
+p('crossOriginIsolated: ' + (typeof crossOriginIsolated !== 'undefined' ? crossOriginIsolated : 'undefined'));
+
+// T6: Memory info
+p('');
+p('=== T6: Memory/Performance ===');
+try {
+  if (performance.memory) {
+    p('jsHeapSizeLimit: ' + performance.memory.jsHeapSizeLimit);
+    p('totalJSHeapSize: ' + performance.memory.totalJSHeapSize);
+    p('usedJSHeapSize: ' + performance.memory.usedJSHeapSize);
+  } else { p('performance.memory: undefined'); }
+} catch(e) { p('memory err: ' + e.message); }
+
+// T7: WebKit internals
+p('');
+p('=== T7: WebKit internals ===');
+p('webkitURL: ' + (typeof webkitURL));
+p('webkitAudioContext: ' + (typeof webkitAudioContext));
+p('webkitSpeechRecognition: ' + (typeof webkitSpeechRecognition));
+p('webkitRequestAnimationFrame: ' + (typeof webkitRequestAnimationFrame));
+p('webkitCancelAnimationFrame: ' + (typeof webkitCancelAnimationFrame));
+p('webkitRequestFileSystem: ' + (typeof webkitRequestFileSystem));
+p('webkitResolveLocalFileSystemURL: ' + (typeof webkitResolveLocalFileSystemURL));
+p('webkitStorageInfo: ' + (typeof webkitStorageInfo));
+p('webkitMediaStream: ' + (typeof webkitMediaStream));
+p('webkitRTCPeerConnection: ' + (typeof webkitRTCPeerConnection));
+p('internals: ' + (typeof internals));
+p('testRunner: ' + (typeof testRunner));
+p('GCController: ' + (typeof GCController));
+
+// T8: Check for exposed native bridge objects
+p('');
+p('=== T8: Native bridge search ===');
+var bridgeKeys = [];
+try {
+  var allKeys = Object.getOwnPropertyNames(window);
+  for (var i = 0; i < allKeys.length; i++) {
+    var k = allKeys[i];
+    try {
+      var v = window[k];
+      if (v && typeof v === 'object' && !(v instanceof Element) && !(v instanceof Event) &&
+          v !== window && v !== document && v !== navigator && v !== screen &&
+          v !== history && v !== location && v !== console && v !== performance &&
+          v !== localStorage && v !== sessionStorage && v !== crypto) {
+        var proto = Object.getPrototypeOf(v);
+        if (proto && proto !== Object.prototype && proto !== Array.prototype) {
+          bridgeKeys.push(k + ':' + (v.constructor ? v.constructor.name : '?'));
+        }
+      }
+    } catch(e) {}
+  }
+} catch(e) { p('bridge search err: ' + e.message); }
+p('Potential native bridges: ' + bridgeKeys.length);
+for (var i = 0; i < bridgeKeys.length; i++) { p('  ' + bridgeKeys[i]); }
+
+p('');
+p('=== DONE ===');
+</script></body></html>
