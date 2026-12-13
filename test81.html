@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html><head><title>v81 ToNumber</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}</style>
+</head><body><script>
+var log = '';
+function p(s) { log += s + '\n'; document.body.textContent = log; }
+p('BUILD:v81 ToNumber detach');
+
+// Test 1: TypedArray.fill with valueOf that detaches
+p('=== T1: fill detach ===');
+try {
+  var ab1 = new ArrayBuffer(100);
+  var u1 = new Uint8Array(ab1);
+  for (var i = 0; i < 100; i++) u1[i] = 0xAA;
+  var evil1 = { valueOf: function() {
+    p('fill valueOf!');
+    try { structuredClone(u1, { transfer: [ab1] }); p('fill: detached!'); } catch(e) { p('fill detach err: ' + e.message.substring(0,40)); }
+    return 0x42;
+  }};
+  try {
+    u1.fill(evil1);
+    p('fill OK: u1[0]=' + u1[0] + ' u1[99]=' + u1[99] + ' len=' + u1.length);
+  } catch(e) { p('fill err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t1 err: ' + e.message); }
+
+// Test 2: TypedArray.fill with valueOf that detaches — via start param
+p('=== T2: fill start detach ===');
+try {
+  var ab2 = new ArrayBuffer(100);
+  var u2 = new Uint8Array(ab2);
+  for (var i = 0; i < 100; i++) u2[i] = 0xBB;
+  var evil2 = { valueOf: function() {
+    p('start valueOf!');
+    try { structuredClone(u2, { transfer: [ab2] }); p('start: detached!'); } catch(e) { p('start detach err: ' + e.message.substring(0,40)); }
+    return 0;
+  }};
+  try {
+    u2.fill(0x42, evil2, 100);
+    p('fill2: u2[0]=' + u2[0] + ' u2[50]=' + u2[50] + ' len=' + u2.length);
+  } catch(e) { p('fill2 err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t2 err: ' + e.message); }
+
+// Test 3: DataView.setUint32 with valueOf offset that detaches
+p('=== T3: DV setUint32 detach ===');
+try {
+  var ab3 = new ArrayBuffer(100);
+  var dv3 = new DataView(ab3);
+  var evil3 = { valueOf: function() {
+    p('DV offset valueOf!');
+    try { structuredClone(new Uint8Array(ab3), { transfer: [ab3] }); p('DV: detached!'); } catch(e) { p('DV detach err: ' + e.message.substring(0,40)); }
+    return 0;
+  }};
+  try {
+    dv3.setUint32(evil3, 0xDEADBEEF);
+    p('DV write OK! dv3.getUint32(0)=' + dv3.getUint32(0).toString(16));
+  } catch(e) { p('DV write err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t3 err: ' + e.message); }
+
+// Test 4: DataView.getUint32 with valueOf offset that detaches
+p('=== T4: DV getUint32 detach ===');
+try {
+  var ab4 = new ArrayBuffer(100);
+  var u4 = new Uint8Array(ab4);
+  for (var i = 0; i < 100; i++) u4[i] = i;
+  var dv4 = new DataView(ab4);
+  var evil4 = { valueOf: function() {
+    p('DV get valueOf!');
+    try { structuredClone(u4, { transfer: [ab4] }); p('DV get: detached!'); } catch(e) { p('DV get detach err: ' + e.message.substring(0,40)); }
+    return 0;
+  }};
+  try {
+    var val = dv4.getUint32(evil4);
+    p('DV read: 0x' + val.toString(16));
+  } catch(e) { p('DV read err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t4 err: ' + e.message); }
+
+// Test 5: TypedArray.copyWithin with valueOf that detaches
+p('=== T5: copyWithin detach ===');
+try {
+  var ab5 = new ArrayBuffer(100);
+  var u5 = new Uint8Array(ab5);
+  for (var i = 0; i < 100; i++) u5[i] = i;
+  var evil5 = { valueOf: function() {
+    p('copyWithin valueOf!');
+    try { structuredClone(u5, { transfer: [ab5] }); p('copy: detached!'); } catch(e) { p('copy detach err: ' + e.message.substring(0,40)); }
+    return 0;
+  }};
+  try {
+    u5.copyWithin(evil5, 50, 100);
+    p('copyWithin: u5[0]=' + u5[0] + ' u5[49]=' + u5[49] + ' len=' + u5.length);
+  } catch(e) { p('copy err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t5 err: ' + e.message); }
+
+// Test 6: TypedArray constructor with valueOf length that detaches another AB
+p('=== T6: TA ctor valueOf ===');
+try {
+  var ab6 = new ArrayBuffer(100);
+  var u6 = new Uint8Array(ab6);
+  for (var i = 0; i < 100; i++) u6[i] = i;
+  var evil6 = { valueOf: function() {
+    p('ctor valueOf!');
+    try { structuredClone(u6, { transfer: [ab6] }); p('ctor: detached!'); } catch(e) { p('ctor detach err: ' + e.message.substring(0,40)); }
+    return 100;
+  }};
+  try {
+    var newTA = new Uint8Array(evil6);
+    p('new TA: len=' + newTA.length + ' [0]=' + newTA[0]);
+  } catch(e) { p('TA ctor err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t6 err: ' + e.message); }
+
+// Test 7: TypedArray.set with valueOf offset + detach
+p('=== T7: TA.set offset detach ===');
+try {
+  var ab7 = new ArrayBuffer(100);
+  var u7 = new Uint8Array(ab7);
+  for (var i = 0; i < 100; i++) u7[i] = 0xCC;
+  var src7 = [1,2,3,4,5,6,7,8,9,10];
+  var evil7 = { valueOf: function() {
+    p('set offset valueOf!');
+    try { structuredClone(u7, { transfer: [ab7] }); p('set: detached!'); } catch(e) { p('set detach err: ' + e.message.substring(0,40)); }
+    return 0;
+  }};
+  try {
+    u7.set(src7, evil7);
+    p('set: u7[0]=' + u7[0] + ' u7[9]=' + u7[9] + ' u7[10]=' + u7[10] + ' len=' + u7.length);
+  } catch(e) { p('set err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t7 err: ' + e.message); }
+
+// Test 8: TypedArray.subarray with valueOf detach
+p('=== T8: subarray detach ===');
+try {
+  var ab8 = new ArrayBuffer(100);
+  var u8 = new Uint8Array(ab8);
+  for (var i = 0; i < 100; i++) u8[i] = i;
+  var evil8 = { valueOf: function() {
+    p('subarray valueOf!');
+    try { structuredClone(u8, { transfer: [ab8] }); p('sub: detached!'); } catch(e) { p('sub detach err: ' + e.message.substring(0,40)); }
+    return 0;
+  }};
+  try {
+    var sub = u8.subarray(evil8, 50);
+    p('subarray: len=' + sub.length + ' byteLen=' + sub.byteLength + ' [0]=' + sub[0]);
+  } catch(e) { p('sub err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t8 err: ' + e.message); }
+
+// Test 9: Int32Array on detached buffer — read stale data?
+p('=== T9: stale read ===');
+try {
+  var ab9 = new ArrayBuffer(400);
+  var u9 = new Uint8Array(ab9);
+  for (var i = 0; i < 400; i++) u9[i] = 0x41;
+  var i32 = new Int32Array(ab9);
+  var f64 = new Float64Array(ab9);
+  p('pre: i32[0]=0x' + i32[0].toString(16) + ' f64[0]=' + f64[0]);
+  try { structuredClone(u9, { transfer: [ab9] }); } catch(e) { p('detach9 err: ' + e.message.substring(0,40)); }
+  p('post: u9[0]=' + u9[0] + ' u9.len=' + u9.length);
+  p('post: i32[0]=' + i32[0] + ' i32.len=' + i32.length);
+  p('post: f64[0]=' + f64[0] + ' f64.len=' + f64.length);
+  p('post: ab9.byteLength=' + ab9.byteLength);
+} catch(e) { p('t9 err: ' + e.message); }
+
+// Test 10: Atomics.store on view of detached buffer
+p('=== T10: Atomics detached ===');
+try {
+  var ab10 = new ArrayBuffer(100);
+  var i32_10 = new Int32Array(ab10);
+  i32_10[0] = 12345;
+  try { structuredClone(new Uint8Array(ab10), { transfer: [ab10] }); } catch(e) {}
+  try {
+    Atomics.store(i32_10, 0, 99999);
+    p('Atomics.store on detached: ' + i32_10[0]);
+  } catch(e) { p('Atomics detach err: ' + e.message.substring(0,60)); }
+  try {
+    var val = Atomics.load(i32_10, 0);
+    p('Atomics.load on detached: ' + val);
+  } catch(e) { p('Atomics load err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t10 err: ' + e.message); }
+
+p('=== DONE ===');
+</script></body></html>
