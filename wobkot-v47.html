@@ -445,186 +445,228 @@ var arw = {
 
 
 
-    // --- v74: ATOMICS LOAD OFFSET DIAGNOSIS ---
-    // v73 FINDING: rc[25]=0x43 but Atomics.load(rc,25)=-67
-    // These are DIFFERENT VALUES at the same index!
-    // Goal: determine WHERE Atomics.load actually reads from
+    // --- v75: WEB API TYPE CONFUSION ON RC ---
+    // Atomics DEAD (all use internal U8 semantics). v73 -67 was noise.
+    // NEW: Web APIs may trust the prototype, not [[TypedArrayName]].
+    // crypto.getRandomValues(rc) could write BPE*len bytes into len-byte buffer!
 
-    // === Test 1: Fresh RC - compare rc[i] vs Atomics.load at every 5th index ===
-    logger.info('=== Test 1: load vs elem access ===');
+    // === Test 1: crypto.getRandomValues on RC U8->I32 ===
+    logger.info('=== Test 1: crypto.gRV U8->I32 ===');
     (function() {
       try {
+        var canary = new ArrayBuffer(64);
+        var cv = new Uint8Array(canary);
+        for (var j = 0; j < 64; j++) cv[j] = 0xDE;
+
         var rc = Reflect.construct(Uint8Array, [100], Int32Array);
-        for (var i = 0; i < 100; i++) rc[i] = i;
-        var mismatches = [];
-        for (var i = 0; i < 100; i += 5) {
-          var elem = rc[i];
-          var loaded = Atomics.load(rc, i);
-          if (elem !== loaded) {
-            mismatches.push(i + ':e=' + elem + '/l=' + loaded);
-          }
+        for (var i = 0; i < 100; i++) rc[i] = 0;
+
+        var canary2 = new ArrayBuffer(64);
+        var cv2 = new Uint8Array(canary2);
+        for (var j = 0; j < 64; j++) cv2[j] = 0xEF;
+
+        try {
+          crypto.getRandomValues(rc);
+          logger.info('gRV(rc_i32): OK');
+          var dv = new DataView(rc.buffer);
+          logger.info('buf[0]=0x' + dv.getUint8(0).toString(16) + ' buf[99]=0x' + dv.getUint8(99).toString(16));
+          logger.info('bufByteLen=' + rc.buffer.byteLength);
+        } catch(e) { logger.info('gRV(rc_i32) err: ' + e.message.substring(0,80)); }
+
+        var c1_ok = true, c2_ok = true;
+        for (var j = 0; j < 64; j++) {
+          if (cv[j] !== 0xDE) c1_ok = false;
+          if (cv2[j] !== 0xEF) c2_ok = false;
         }
-        if (mismatches.length === 0) {
-          logger.info('ALL MATCH: rc[i] === Atomics.load(rc,i) for 0..99 step 5');
-        } else {
-          logger.info('MISMATCHES: ' + mismatches.join(' | '));
-        }
+        logger.info('canary1=' + (c1_ok ? 'OK' : 'CORRUPTED!') + ' canary2=' + (c2_ok ? 'OK' : 'CORRUPTED!'));
       } catch(e) { logger.info('test1 err: ' + e.message.substring(0,80)); }
     })();
 
-    // === Test 2: ALL 100 indices comparison ===
-    logger.info('=== Test 2: all 100 indices ===');
+    // === Test 2: crypto.getRandomValues on RC U8->F64 ===
+    logger.info('=== Test 2: crypto.gRV U8->F64 ===');
     (function() {
       try {
-        var rc = Reflect.construct(Uint8Array, [100], Int32Array);
-        for (var i = 0; i < 100; i++) rc[i] = i + 100;
-        var first_mismatch = -1;
-        var mismatch_count = 0;
-        var details = [];
-        for (var i = 0; i < 100; i++) {
-          var elem = rc[i];
-          var loaded = Atomics.load(rc, i);
-          if (elem !== loaded) {
-            mismatch_count++;
-            if (first_mismatch === -1) first_mismatch = i;
-            if (details.length < 10) details.push(i + ':e=' + elem + '/l=' + loaded);
+        var canaries = [];
+        for (var i = 0; i < 10; i++) {
+          var c = new Uint8Array(64);
+          for (var j = 0; j < 64; j++) c[j] = 0xAB;
+          canaries.push(c);
+        }
+        var rc = Reflect.construct(Uint8Array, [100], Float64Array);
+        for (var i = 0; i < 100; i++) rc[i] = 0;
+        for (var i = 0; i < 10; i++) {
+          var c = new Uint8Array(64);
+          for (var j = 0; j < 64; j++) c[j] = 0xCD;
+          canaries.push(c);
+        }
+        try {
+          crypto.getRandomValues(rc);
+          logger.info('gRV(rc_f64): OK! BPE=8 would write 800 bytes into 100!');
+          logger.info('buf[0]=0x' + (new DataView(rc.buffer)).getUint8(0).toString(16));
+        } catch(e) { logger.info('gRV(rc_f64) err: ' + e.message.substring(0,80)); }
+
+        var corrupted = 0;
+        for (var i = 0; i < canaries.length; i++) {
+          for (var j = 0; j < 64; j++) {
+            if (canaries[i][j] !== 0xAB && canaries[i][j] !== 0xCD) { corrupted++; break; }
           }
         }
-        logger.info('mismatches=' + mismatch_count + ' first_at=' + first_mismatch);
-        if (details.length > 0) logger.info('detail: ' + details.join(' | '));
+        logger.info('canary corrupted: ' + corrupted + '/20');
       } catch(e) { logger.info('test2 err: ' + e.message.substring(0,80)); }
     })();
 
-    // === Test 3: Atomics.store then dump bytes ===
-    logger.info('=== Test 3: store then dump ===');
+    // === Test 3: TextEncoder.encodeInto on RC ===
+    logger.info('=== Test 3: TextEncoder RC ===');
     (function() {
       try {
+        if (typeof TextEncoder === 'undefined') { logger.info('no TextEncoder'); return; }
+        var enc = new TextEncoder();
         var rc = Reflect.construct(Uint8Array, [100], Int32Array);
-        for (var i = 0; i < 100; i++) rc[i] = 0xAA;
-        Atomics.store(rc, 10, 0xCC);
-        var dv = new DataView(rc.buffer);
-        var changed = [];
-        for (var i = 0; i < 100; i++) {
-          if (dv.getUint8(i) !== 0xAA) changed.push(i + ':0x' + dv.getUint8(i).toString(16));
-        }
-        logger.info('changed bytes: ' + (changed.length > 0 ? changed.join(',') : 'NONE'));
-        logger.info('load(10)=' + Atomics.load(rc, 10) + ' rc[10]=' + rc[10]);
+        for (var i = 0; i < 100; i++) rc[i] = 0;
+        try {
+          var longStr = '';
+          for (var i = 0; i < 50; i++) longStr += 'AAAABBBB';
+          var result = enc.encodeInto(longStr, rc);
+          logger.info('encodeInto: read=' + result.read + ' written=' + result.written);
+          logger.info('buf[0]=0x' + rc[0].toString(16) + ' buf[99]=' + rc[99]);
+          if (result.written > 100) logger.info('*** OOB WRITE! written > 100 ***');
+        } catch(e) { logger.info('encodeInto err: ' + e.message.substring(0,80)); }
       } catch(e) { logger.info('test3 err: ' + e.message.substring(0,80)); }
     })();
 
-    // === Test 4: Reproduce -67 exactly ===
-    logger.info('=== Test 4: reproduce -67 ===');
+    // === Test 4: DataView after structuredClone transfer (UAF) ===
+    logger.info('=== Test 4: DV after transfer ===');
     (function() {
       try {
-        var rc = Reflect.construct(Uint8Array, [100], Int32Array);
-        for (var i = 0; i < 100; i++) rc[i] = 0xBB;
-        Atomics.store(rc, 25, 0x43434343);
-        var elem = rc[25];
-        var loaded = Atomics.load(rc, 25);
-        logger.info('rc[25]=' + elem + '(0x' + elem.toString(16) + ') load(25)=' + loaded);
-        if (elem !== loaded) logger.info('*** MISMATCH CONFIRMED ***');
-        else logger.info('match (no repro)');
+        var ab = new ArrayBuffer(100);
+        var u8 = new Uint8Array(ab);
+        for (var i = 0; i < 100; i++) u8[i] = i;
+        var dv = new DataView(ab);
+        logger.info('pre: dv.getUint8(0)=' + dv.getUint8(0) + ' dv.byteLength=' + dv.byteLength);
+        var cloned = structuredClone(u8, { transfer: [ab] });
+        logger.info('post transfer: ab.byteLength=' + ab.byteLength);
+        try {
+          var val = dv.getUint8(0);
+          logger.info('*** DV AFTER DETACH: val=' + val + ' ***');
+        } catch(e) { logger.info('DV detached err: ' + e.message.substring(0,60)); }
+        try {
+          logger.info('dv.byteLength=' + dv.byteLength);
+        } catch(e) { logger.info('dv.byteLength err: ' + e.message.substring(0,60)); }
       } catch(e) { logger.info('test4 err: ' + e.message.substring(0,80)); }
     })();
 
-    // === Test 5: load on plain Uint8Array (control) ===
-    logger.info('=== Test 5: control U8 ===');
+    // === Test 5: Object.setPrototypeOf on ArrayBuffer ===
+    logger.info('=== Test 5: AB proto ===');
     (function() {
       try {
-        var plain = new Uint8Array(100);
-        for (var i = 0; i < 100; i++) plain[i] = i;
+        var ab = new ArrayBuffer(100);
+        var fakeProto = { get byteLength() { return 1000; } };
         try {
-          var l0 = Atomics.load(plain, 0);
-          var l25 = Atomics.load(plain, 25);
-          var l99 = Atomics.load(plain, 99);
-          logger.info('plain: l(0)=' + l0 + ' l(25)=' + l25 + ' l(99)=' + l99);
-        } catch(e) { logger.info('plain Atomics err: ' + e.message.substring(0,80)); }
-      } catch(e) { logger.info('test5 err: ' + e.message.substring(0,80)); }
+          Object.setPrototypeOf(ab, fakeProto);
+          logger.info('AB proto set! byteLength=' + ab.byteLength);
+          var u8 = new Uint8Array(ab);
+          logger.info('U8(ab): len=' + u8.length + ' byteLen=' + u8.byteLength);
+        } catch(e) { logger.info('AB proto err: ' + e.message.substring(0,60)); }
+      } catch(e) { logger.info('test5 err: ' + e.message.substring(0,60)); }
     })();
 
-    // === Test 6: load on plain Int32Array (control) ===
-    logger.info('=== Test 6: control I32 ===');
+    // === Test 6: TypedArray.from with iterator that resizes ===
+    logger.info('=== Test 6: TA.from resize ===');
     (function() {
       try {
-        var i32 = new Int32Array(25);
-        for (var i = 0; i < 25; i++) i32[i] = i + 1000;
-        var l0 = Atomics.load(i32, 0);
-        var l24 = Atomics.load(i32, 24);
-        logger.info('i32: l(0)=' + l0 + ' l(24)=' + l24);
+        var count = 0;
+        var target_rab = new ArrayBuffer(10, { maxByteLength: 100 });
+        var iter = {
+          [Symbol.iterator]: function() {
+            return {
+              i: 0,
+              next: function() {
+                count++;
+                if (this.i === 5) {
+                  try { target_rab.resize(100); } catch(e) {}
+                }
+                if (this.i >= 20) return { done: true };
+                return { value: this.i++, done: false };
+              }
+            };
+          }
+        };
+        var result = Uint8Array.from(iter);
+        logger.info('from(iter): len=' + result.length + ' count=' + count);
+        logger.info('rab after: ' + target_rab.byteLength);
       } catch(e) { logger.info('test6 err: ' + e.message.substring(0,80)); }
     })();
 
-    // === Test 7: RC with 400-byte buffer (safe for BPE=4 OOB) ===
-    logger.info('=== Test 7: RC 400-byte ===');
+    // === Test 7: Proxy as this for TA.prototype.set ===
+    logger.info('=== Test 7: Proxy this for set ===');
     (function() {
       try {
-        var rc = Reflect.construct(Uint8Array, [400], Int32Array);
-        for (var i = 0; i < 400; i++) rc[i] = i & 0xFF;
-        var mismatches = [];
-        for (var i = 0; i < 100; i++) {
-          var elem = rc[i];
-          var loaded = Atomics.load(rc, i);
-          if (elem !== loaded) {
-            var expected_i32_offset = i * 4;
-            var at_i32 = (expected_i32_offset < 400) ? rc[expected_i32_offset] : 'OOB';
-            mismatches.push(i + ':e=' + elem + '/l=' + loaded + '/[' + expected_i32_offset + ']=' + at_i32);
+        var real = new Uint8Array(10);
+        var big = new Uint8Array(100);
+        for (var i = 0; i < 100; i++) big[i] = 0x41 + (i % 26);
+        var proxy = new Proxy(real, {
+          get: function(t, p) {
+            if (p === 'length') return 100;
+            if (p === 'byteLength') return 100;
+            return t[p];
           }
-        }
-        logger.info('400byte mismatches: ' + mismatches.length);
-        if (mismatches.length > 0) logger.info(mismatches.slice(0, 8).join(' | '));
+        });
+        try {
+          Uint8Array.prototype.set.call(proxy, big);
+          logger.info('proxy.set: real[0]=' + real[0] + ' real[9]=' + real[9]);
+        } catch(e) { logger.info('proxy.set err: ' + e.message.substring(0,80)); }
       } catch(e) { logger.info('test7 err: ' + e.message.substring(0,80)); }
     })();
 
-    // === Test 8: What does Atomics.load ACTUALLY return? ===
-    logger.info('=== Test 8: load analysis ===');
+    // === Test 8: Reflect.construct DataView ===
+    logger.info('=== Test 8: RC DataView ===');
     (function() {
       try {
-        var rc = Reflect.construct(Uint8Array, [100], Int32Array);
-        for (var i = 0; i < 100; i++) rc[i] = 0;
-        rc[0] = 1; rc[1] = 2; rc[2] = 3; rc[3] = 4;
-        var loaded = Atomics.load(rc, 0);
-        logger.info('bytes=[1,2,3,4] load(0)=' + loaded);
-        logger.info('if U8 BPE1: 1. if I32 at byte0: ' + (new DataView(rc.buffer)).getInt32(0, true));
-        rc[25] = 0x11; rc[26] = 0x22; rc[27] = 0x33; rc[28] = 0x44;
-        loaded = Atomics.load(rc, 25);
-        logger.info('rc[25-28]=[0x11,0x22,0x33,0x44] load(25)=' + loaded);
-        logger.info('if U8: 17(0x11). if I32 at byte25: ' + (new DataView(rc.buffer)).getInt32(25, true));
-        var load100_offset = 25 * 4;
-        logger.info('if I32 at byte' + load100_offset + ': OOB(buflen=100)');
+        var ab = new ArrayBuffer(10);
+        var rc_dv = Reflect.construct(DataView, [ab], Float64Array);
+        logger.info('RC DV: instanceof DV=' + (rc_dv instanceof DataView) + ' instanceof F64=' + (rc_dv instanceof Float64Array));
+        try {
+          logger.info('byteLength=' + rc_dv.byteLength + ' BPE=' + rc_dv.BYTES_PER_ELEMENT);
+          rc_dv.setUint8(0, 0x42);
+          logger.info('setUint8 OK: getUint8(0)=' + rc_dv.getUint8(0));
+        } catch(e) { logger.info('RC DV access err: ' + e.message.substring(0,80)); }
       } catch(e) { logger.info('test8 err: ' + e.message.substring(0,80)); }
     })();
 
-    // === Test 9: Atomics.load on RC at index 0 with known I32 pattern ===
-    logger.info('=== Test 9: I32 pattern test ===');
+    // === Test 9: GC pressure + WeakRef ===
+    logger.info('=== Test 9: GC pressure ===');
     (function() {
       try {
-        var rc = Reflect.construct(Uint8Array, [100], Int32Array);
-        rc[0] = 0x78; rc[1] = 0x56; rc[2] = 0x34; rc[3] = 0x12;
-        var loaded = Atomics.load(rc, 0);
-        logger.info('bytes=[78,56,34,12] load(0)=' + loaded);
-        logger.info('U8=120(0x78) I32=0x12345678=' + 0x12345678);
-        rc[0] = 0xFE; rc[1] = 0xFF; rc[2] = 0xFF; rc[3] = 0xFF;
-        loaded = Atomics.load(rc, 0);
-        logger.info('bytes=[FE,FF,FF,FF] load(0)=' + loaded);
-        logger.info('U8=254(0xFE) I32=-2');
+        var collected = false;
+        var ref;
+        (function() {
+          var obj = { marker: 'alive' };
+          ref = new WeakRef(obj);
+          new FinalizationRegistry(function() { collected = true; }).register(obj);
+        })();
+        for (var i = 0; i < 5000; i++) {
+          var x = new ArrayBuffer(1024);
+        }
+        var alive = ref.deref();
+        logger.info('after 5MB alloc: alive=' + (alive !== undefined) + ' collected=' + collected);
       } catch(e) { logger.info('test9 err: ' + e.message.substring(0,80)); }
     })();
 
-    // === Test 10: Multiple RC objects - consistency ===
-    logger.info('=== Test 10: consistency ===');
+    // === Test 10: WebSocket binary ===
+    logger.info('=== Test 10: WebSocket ===');
     (function() {
       try {
-        var results = [];
-        for (var t = 0; t < 5; t++) {
-          var rc = Reflect.construct(Uint8Array, [100], Int32Array);
-          for (var i = 0; i < 100; i++) rc[i] = 0xBB;
-          Atomics.store(rc, 25, 0x43);
-          var loaded = Atomics.load(rc, 25);
-          results.push('t' + t + ':' + loaded);
-        }
-        logger.info(results.join(' '));
+        if (typeof WebSocket === 'undefined') { logger.info('no WebSocket'); return; }
+        logger.info('WebSocket available');
+        try {
+          var ws = new WebSocket('ws://localhost:1');
+          ws.binaryType = 'arraybuffer';
+          logger.info('WS created, binaryType=' + ws.binaryType);
+          ws.close();
+        } catch(e) { logger.info('WS err: ' + e.message.substring(0,60)); }
       } catch(e) { logger.info('test10 err: ' + e.message.substring(0,80)); }
     })();
+
 
     setTimeout(function() {
       logger.info('=== async tests done ===');
