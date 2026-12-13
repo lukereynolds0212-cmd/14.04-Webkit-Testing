@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html><head><title>v91 iframe layout</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}
+#arena{position:absolute;left:-9999px;top:0;width:200px;height:200px;overflow:hidden}</style>
+</head><body>
+<div id="arena"></div>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v91 iframe destroyed layout attacks');
+var arena = document.getElementById('arena');
+
+// T1: Force layout on destroyed iframe DOM
+p('=== T1: layout on destroyed frame ===');
+(function() {
+  var iframe = document.createElement('iframe');
+  iframe.srcdoc = '<html><head><style>div{width:100px;height:50px;background:red;position:absolute;top:10px;left:20px}span{display:inline-block;width:30px}</style></head><body><div id="d1" style="transform:rotate(5deg)">hello<span id="s1">sp</span></div><div id="d2">world</div></body></html>';
+  arena.appendChild(iframe);
+
+  iframe.onload = function() {
+    var idoc = iframe.contentDocument;
+    var d1 = idoc.getElementById('d1');
+    var d2 = idoc.getElementById('d2');
+    var s1 = idoc.getElementById('s1');
+
+    // Record pre-removal values
+    var preRect = d1.getBoundingClientRect();
+    var preCS = iframe.contentWindow.getComputedStyle(d1);
+    p('T1: pre-remove rect=' + Math.round(preRect.width) + 'x' + Math.round(preRect.height));
+    p('T1: pre-remove cs.width=' + preCS.width);
+
+    // Remove iframe
+    arena.removeChild(iframe);
+    p('T1: iframe removed');
+
+    // Force layout operations on destroyed frame's elements
+    try {
+      var rect = d1.getBoundingClientRect();
+      p('T1: post-remove rect=' + rect.width + 'x' + rect.height + ' @' + rect.left + ',' + rect.top);
+    } catch(e) { p('T1: rect err: ' + e.message.substring(0,50)); }
+
+    try {
+      var cs = getComputedStyle(d1);
+      p('T1: post-remove cs.width=' + cs.width + ' display=' + cs.display);
+      p('T1: cs.transform=' + cs.transform);
+      p('T1: cs.position=' + cs.position);
+    } catch(e) { p('T1: cs err: ' + e.message.substring(0,50)); }
+
+    try {
+      p('T1: offsetWidth=' + d1.offsetWidth + ' offsetHeight=' + d1.offsetHeight);
+      p('T1: offsetLeft=' + d1.offsetLeft + ' offsetTop=' + d1.offsetTop);
+      p('T1: clientWidth=' + d1.clientWidth + ' scrollHeight=' + d1.scrollHeight);
+    } catch(e) { p('T1: offset err: ' + e.message.substring(0,50)); }
+
+    // Modify style and force layout
+    try {
+      d1.style.width = '200px';
+      d1.style.height = '200px';
+      d1.style.transform = 'rotate(45deg)';
+      void d1.offsetWidth;
+      p('T1: modified style, offsetWidth=' + d1.offsetWidth);
+    } catch(e) { p('T1: modify err: ' + e.message.substring(0,50)); }
+
+    // Animation on destroyed frame element
+    try {
+      var anim = d1.animate([
+        { transform: 'scale(1)', opacity: 1 },
+        { transform: 'scale(2)', opacity: 0 }
+      ], { duration: 500, fill: 'forwards' });
+      p('T1: animate on destroyed frame: state=' + anim.playState);
+      anim.onfinish = function() {
+        p('T1: anim finished on destroyed frame');
+        var cs2 = getComputedStyle(d1);
+        p('T1: post-anim cs.transform=' + cs2.transform);
+      };
+    } catch(e) { p('T1: animate err: ' + e.message.substring(0,50)); }
+  };
+})();
+
+// T2: Adopt node from destroyed iframe into live document
+p('=== T2: adopt from destroyed iframe ===');
+(function() {
+  var iframe = document.createElement('iframe');
+  iframe.srcdoc = '<html><head><style>.inner{width:80px;height:40px;background:blue;animation:slide 1s infinite}@keyframes slide{to{transform:translateX(50px)}}</style></head><body><div class="inner" id="adoptme">adopt me</div></body></html>';
+  arena.appendChild(iframe);
+
+  iframe.onload = function() {
+    if (iframe._loaded2) return;
+    iframe._loaded2 = true;
+
+    var idoc = iframe.contentDocument;
+    var target = idoc.getElementById('adoptme');
+    p('T2: target in iframe: ' + target.textContent);
+
+    // Let animation start
+    setTimeout(function() {
+      // Remove iframe first
+      arena.removeChild(iframe);
+      p('T2: iframe removed');
+
+      // Adopt the node from destroyed frame into main document
+      try {
+        var adopted = document.adoptNode(target);
+        p('T2: adopted, ownerDoc===document: ' + (adopted.ownerDocument === document));
+
+        // Append to live DOM — does the adopted node's styling/renderer work?
+        arena.appendChild(adopted);
+        void adopted.offsetWidth;
+        var cs = getComputedStyle(adopted);
+        p('T2: adopted cs.width=' + cs.width + ' bg=' + cs.backgroundColor);
+        p('T2: adopted rect.width=' + adopted.getBoundingClientRect().width);
+
+        // The animation was from the iframe's stylesheet — is it still running?
+        var anims = adopted.getAnimations();
+        p('T2: adopted getAnimations=' + anims.length);
+
+        // Modify adopted element
+        adopted.style.background = 'green';
+        adopted.style.width = '120px';
+        void adopted.offsetWidth;
+        p('T2: modified adopted, width=' + adopted.getBoundingClientRect().width);
+
+        arena.removeChild(adopted);
+      } catch(e) { p('T2: adopt err: ' + e.message.substring(0,50)); }
+
+      p('T2: done');
+    }, 200);
+  };
+})();
+
+// T3: Cross-realm prototype chain attack
+p('=== T3: cross-realm proto ===');
+(function() {
+  var iframe = document.createElement('iframe');
+  iframe.srcdoc = '<html><body></body></html>';
+  arena.appendChild(iframe);
+
+  iframe.onload = function() {
+    if (iframe._loaded3) return;
+    iframe._loaded3 = true;
+
+    var iwin = iframe.contentWindow;
+
+    // Modify iframe's ArrayBuffer.prototype BEFORE creating AB
+    try {
+      iwin.eval('ArrayBuffer.prototype.custom = function() { return "from iframe proto"; }');
+      var iAB = new iwin.ArrayBuffer(32);
+      p('T3: iAB.custom()=' + iAB.custom());
+      p('T3: iAB instanceof ArrayBuffer: ' + (iAB instanceof ArrayBuffer));
+      p('T3: iAB instanceof iwin.ArrayBuffer: ' + (iAB instanceof iwin.ArrayBuffer));
+
+      // Create main realm Uint8Array on iframe's ArrayBuffer
+      try {
+        var u8 = new Uint8Array(iAB);
+        p('T3: main U8 on iframe AB: length=' + u8.length);
+        u8[0] = 42;
+        p('T3: wrote u8[0]=' + u8[0]);
+
+        // Create iframe realm Uint8Array on same AB
+        var iU8 = new iwin.Uint8Array(iAB);
+        p('T3: iframe U8 on iframe AB: length=' + iU8.length);
+        p('T3: iU8[0]=' + iU8[0]); // should be 42
+
+        // Cross-realm DataView
+        var dv = new DataView(iAB);
+        p('T3: main DV on iframe AB: ' + dv.getUint8(0));
+      } catch(e) { p('T3: cross-realm TA err: ' + e.message.substring(0,50)); }
+    } catch(e) { p('T3: proto err: ' + e.message.substring(0,50)); }
+
+    // Remove iframe — AB from destroyed realm now used by main realm views
+    arena.removeChild(iframe);
+    p('T3: iframe removed, AB still alive via views');
+
+    // Can we still use the views?
+    try {
+      p('T3: post-remove u8[0]=' + u8[0]);
+      u8[1] = 99;
+      p('T3: post-remove write u8[1]=' + u8[1]);
+      p('T3: post-remove iU8[1]=' + iU8[1]); // should be 99
+      p('T3: post-remove dv.getUint8(1)=' + dv.getUint8(1));
+    } catch(e) { p('T3: post-remove err: ' + e.message.substring(0,50)); }
+
+    // Transfer the cross-realm AB
+    try {
+      var mc = new MessageChannel();
+      mc.port2.onmessage = function(e) {
+        p('T3: transferred cross-realm AB: byteLength=' + e.data.byteLength);
+      };
+      mc.port1.postMessage(iAB, [iAB]);
+      p('T3: transfer cross-realm AB, original byteLength=' + iAB.byteLength);
+      p('T3: u8 after transfer: length=' + u8.length + ' u8[0]=' + u8[0]);
+    } catch(e) { p('T3: transfer err: ' + e.message.substring(0,50)); }
+
+    p('T3: done');
+  };
+})();
+
+// T4: insertAdjacentHTML with complex content during mutation
+p('=== T4: insertAdjacentHTML ===');
+(function() {
+  var container = document.createElement('div');
+  container.innerHTML = '<p>para1</p><p>para2</p>';
+  arena.appendChild(container);
+
+  var mo = new MutationObserver(function(mutations) {
+    // During mutation callback, insert more HTML
+    try {
+      if (container.children.length < 10) {
+        container.children[0].insertAdjacentHTML('afterend', '<div>MO-inserted</div>');
+      }
+    } catch(e) {}
+  });
+  mo.observe(container, { childList: true, subtree: true });
+
+  // Trigger mutations
+  for (var i = 0; i < 5; i++) {
+    container.insertAdjacentHTML('beforeend', '<p>insert' + i + '</p>');
+  }
+  void container.offsetWidth;
+  p('T4: children=' + container.children.length);
+  mo.disconnect();
+  arena.removeChild(container);
+  p('T4: done');
+})();
+
+// T5: History API with complex state objects
+p('=== T5: History API ===');
+(function() {
+  try {
+    // Push state with various object types
+    var ab = new ArrayBuffer(16);
+    try {
+      history.pushState({ buffer: ab }, '', '');
+      p('T5: pushState with AB');
+    } catch(e) { p('T5: pushState AB err: ' + e.message.substring(0,50)); }
+
+    // Push state with circular reference
+    var circ = {};
+    circ.self = circ;
+    try {
+      history.pushState(circ, '', '');
+      p('T5: pushState with circular');
+    } catch(e) { p('T5: pushState circ err: ' + e.message.substring(0,50)); }
+
+    // Push state with Proxy
+    try {
+      history.pushState(new Proxy({x:1}, {}), '', '');
+      p('T5: pushState with Proxy');
+    } catch(e) { p('T5: pushState proxy err: ' + e.message.substring(0,50)); }
+
+    // Rapid pushState
+    for (var i = 0; i < 50; i++) {
+      history.pushState({ i: i }, '', '');
+    }
+    p('T5: 50 pushStates OK');
+
+    // Go back
+    history.go(-25);
+    p('T5: go(-25) called');
+  } catch(e) { p('T5 err: ' + e.message.substring(0,50)); }
+})();
+
+// T6: createContextualFragment with script injection
+p('=== T6: contextual fragment ===');
+(function() {
+  try {
+    var range = document.createRange();
+    range.selectNodeContents(document.body);
+
+    // Fragment with complex HTML
+    var frag = range.createContextualFragment(
+      '<div id="frag1"><template><div>template content</div></template>' +
+      '<svg><foreignObject><div xmlns="http://www.w3.org/1999/xhtml">svg foreign</div></foreignObject></svg>' +
+      '<math><mi>x</mi><mo>=</mo><mn>42</mn></math></div>'
+    );
+
+    arena.appendChild(frag);
+    var fragEl = document.getElementById('frag1');
+    p('T6: fragment children=' + fragEl.children.length);
+    p('T6: has template=' + (fragEl.querySelector('template') !== null));
+    p('T6: has svg=' + (fragEl.querySelector('svg') !== null));
+    p('T6: has math=' + (fragEl.querySelector('math') !== null));
+
+    // Template content
+    var tmpl = fragEl.querySelector('template');
+    if (tmpl && tmpl.content) {
+      p('T6: template.content.children=' + tmpl.content.children.length);
+    }
+
+    arena.removeChild(fragEl);
+  } catch(e) { p('T6 err: ' + e.message.substring(0,50)); }
+  p('T6: done');
+})();
+
+setTimeout(function() { p('=== ALL DONE ==='); }, 3000);
+</script></body></html>
