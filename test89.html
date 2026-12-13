@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html><head><title>v89 SVG+has+edit</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}
+#arena{position:absolute;left:-9999px;top:0;width:200px;height:200px;overflow:hidden}</style>
+</head><body>
+<div id="arena"></div>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v89 SVG SMIL + :has() + editing');
+var arena = document.getElementById('arena');
+
+// T1: SVG SMIL animation — remove element during animate
+p('=== T1: SVG SMIL animate ===');
+(function() {
+  var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('width', '200');
+  svg.setAttribute('height', '200');
+
+  var rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  rect.setAttribute('x', '10');
+  rect.setAttribute('y', '10');
+  rect.setAttribute('width', '50');
+  rect.setAttribute('height', '50');
+  rect.setAttribute('fill', 'red');
+
+  var anim = document.createElementNS('http://www.w3.org/2000/svg', 'animate');
+  anim.setAttribute('attributeName', 'x');
+  anim.setAttribute('from', '10');
+  anim.setAttribute('to', '150');
+  anim.setAttribute('dur', '2s');
+  anim.setAttribute('repeatCount', 'indefinite');
+  rect.appendChild(anim);
+  svg.appendChild(rect);
+  arena.appendChild(svg);
+
+  setTimeout(function() {
+    // Remove rect while SMIL animation is running
+    svg.removeChild(rect);
+    p('T1: removed animated rect');
+    // Re-add
+    svg.appendChild(rect);
+    void svg.getBBox;
+    p('T1: re-added');
+    // Remove animation element only
+    rect.removeChild(anim);
+    p('T1: removed animate element');
+    // Re-add animation
+    rect.appendChild(anim);
+    p('T1: re-added animate');
+    arena.removeChild(svg);
+    p('T1: done');
+  }, 200);
+})();
+
+// T2: SVG SMIL — animateTransform + set + multiple targets
+p('=== T2: SVG complex SMIL ===');
+(function() {
+  var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('width', '200');
+  svg.setAttribute('height', '200');
+
+  // Create multiple animated elements
+  for (var i = 0; i < 5; i++) {
+    var g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    var circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    circle.setAttribute('cx', String(20 + i * 30));
+    circle.setAttribute('cy', '50');
+    circle.setAttribute('r', '10');
+    circle.setAttribute('fill', 'hsl(' + (i * 72) + ',80%,50%)');
+
+    var at = document.createElementNS('http://www.w3.org/2000/svg', 'animateTransform');
+    at.setAttribute('attributeName', 'transform');
+    at.setAttribute('type', 'rotate');
+    at.setAttribute('from', '0 ' + (20 + i * 30) + ' 50');
+    at.setAttribute('to', '360 ' + (20 + i * 30) + ' 50');
+    at.setAttribute('dur', (1 + i * 0.3) + 's');
+    at.setAttribute('repeatCount', 'indefinite');
+    circle.appendChild(at);
+
+    // Also add a set element
+    var set = document.createElementNS('http://www.w3.org/2000/svg', 'set');
+    set.setAttribute('attributeName', 'fill');
+    set.setAttribute('to', 'white');
+    set.setAttribute('begin', '0.5s');
+    set.setAttribute('dur', '0.2s');
+    circle.appendChild(set);
+
+    g.appendChild(circle);
+    svg.appendChild(g);
+  }
+  arena.appendChild(svg);
+
+  setTimeout(function() {
+    // Remove all groups simultaneously
+    var groups = svg.getElementsByTagNameNS('http://www.w3.org/2000/svg', 'g');
+    while (groups.length > 0) svg.removeChild(groups[0]);
+    p('T2: removed all groups');
+    arena.removeChild(svg);
+    p('T2: done');
+  }, 300);
+})();
+
+// T3: SVG use + SMIL — use references animated element
+p('=== T3: SVG use + SMIL ===');
+(function() {
+  var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('width', '200');
+  svg.setAttribute('height', '200');
+
+  var defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+  var rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  rect.setAttribute('id', 'animRect');
+  rect.setAttribute('width', '20');
+  rect.setAttribute('height', '20');
+  rect.setAttribute('fill', 'cyan');
+  var anim = document.createElementNS('http://www.w3.org/2000/svg', 'animate');
+  anim.setAttribute('attributeName', 'width');
+  anim.setAttribute('from', '20');
+  anim.setAttribute('to', '50');
+  anim.setAttribute('dur', '1s');
+  anim.setAttribute('repeatCount', 'indefinite');
+  rect.appendChild(anim);
+  defs.appendChild(rect);
+  svg.appendChild(defs);
+
+  // Multiple use elements referencing the animated element
+  for (var i = 0; i < 5; i++) {
+    var use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttributeNS('http://www.w3.org/1999/xlink', 'href', '#animRect');
+    use.setAttribute('x', String(i * 40));
+    use.setAttribute('y', '50');
+    svg.appendChild(use);
+  }
+  arena.appendChild(svg);
+
+  setTimeout(function() {
+    // Remove the original animated element — use elements now reference nothing
+    defs.removeChild(rect);
+    p('T3: removed animated def, use refs now dangling');
+    void svg.getBBox;
+    // Remove and re-add the defs
+    svg.removeChild(defs);
+    svg.insertBefore(defs, svg.firstChild);
+    // Re-add rect to defs
+    defs.appendChild(rect);
+    p('T3: re-added rect to defs');
+    void svg.getBBox;
+    arena.removeChild(svg);
+    p('T3: done');
+  }, 200);
+})();
+
+// T4: CSS :has() with shadow DOM
+p('=== T4: :has() + shadow DOM ===');
+(function() {
+  var style = document.createElement('style');
+  style.textContent = [
+    '.host-wrap:has(.trigger) { outline: 3px solid lime; }',
+    '.host-wrap:has(:not(.trigger)) { outline: 3px solid red; }',
+    ':has(> .deep .trigger) { background: rgba(0,255,0,0.1); }',
+  ].join('\n');
+  document.head.appendChild(style);
+
+  var wrapper = document.createElement('div');
+  wrapper.className = 'host-wrap';
+  wrapper.style.cssText = 'width:100px;height:100px';
+
+  // Create shadow host inside wrapper
+  var host = document.createElement('div');
+  wrapper.appendChild(host);
+  var shadow = host.attachShadow({ mode: 'open' });
+  shadow.innerHTML = '<style>:host { display: block; } ::slotted(.trigger) { color: lime; }</style><slot></slot>';
+
+  // Add slotted content with trigger class
+  var slotted = document.createElement('div');
+  slotted.className = 'trigger';
+  slotted.textContent = 'slotted trigger';
+  host.appendChild(slotted);
+
+  arena.appendChild(wrapper);
+  void wrapper.offsetWidth;
+  var cs = getComputedStyle(wrapper);
+  p('T4: with trigger, outline=' + cs.outlineColor);
+
+  // Remove trigger from slot
+  host.removeChild(slotted);
+  void wrapper.offsetWidth;
+  cs = getComputedStyle(wrapper);
+  p('T4: without trigger, outline=' + cs.outlineColor);
+
+  // Rapid toggle with shadow DOM
+  for (var i = 0; i < 30; i++) {
+    if (i % 2 === 0) host.appendChild(slotted);
+    else host.removeChild(slotted);
+  }
+  void wrapper.offsetWidth;
+  p('T4: after 30 toggles OK');
+
+  // Nest shadow DOMs with :has()
+  var inner = document.createElement('div');
+  host.appendChild(inner);
+  var shadow2 = inner.attachShadow({ mode: 'open' });
+  shadow2.innerHTML = '<div class="deep"><div class="trigger">deep trigger</div></div>';
+  void wrapper.offsetWidth;
+  p('T4: nested shadow OK');
+
+  document.head.removeChild(style);
+  arena.removeChild(wrapper);
+  p('T4: done');
+})();
+
+// T5: :has() with custom element lifecycle callbacks that mutate DOM
+p('=== T5: :has() + custom element mutation ===');
+(function() {
+  var mutationCount = 0;
+
+  // Define custom element that mutates DOM in connectedCallback
+  if (!customElements.get('has-mutator')) {
+    customElements.define('has-mutator', class extends HTMLElement {
+      connectedCallback() {
+        mutationCount++;
+        this.textContent = 'connected-' + mutationCount;
+        // Add a child that affects :has() selectors
+        var trigger = document.createElement('span');
+        trigger.className = 'ce-trigger';
+        this.appendChild(trigger);
+      }
+      disconnectedCallback() {
+        mutationCount++;
+      }
+    });
+  }
+
+  var style = document.createElement('style');
+  style.textContent = '.ce-parent:has(.ce-trigger) { background: lime; }';
+  document.head.appendChild(style);
+
+  var parent = document.createElement('div');
+  parent.className = 'ce-parent';
+  parent.style.cssText = 'width:100px;height:50px';
+  arena.appendChild(parent);
+
+  // Adding the custom element triggers connectedCallback which adds .ce-trigger
+  // This should trigger :has() re-evaluation
+  var ce = document.createElement('has-mutator');
+  parent.appendChild(ce);
+  void parent.offsetWidth;
+  p('T5: after CE connect, bg=' + getComputedStyle(parent).backgroundColor);
+
+  // Rapid add/remove cycles
+  for (var i = 0; i < 20; i++) {
+    parent.removeChild(ce);
+    parent.appendChild(ce); // triggers connectedCallback again
+  }
+  void parent.offsetWidth;
+  p('T5: after 20 CE cycles, mutations=' + mutationCount);
+
+  document.head.removeChild(style);
+  arena.removeChild(parent);
+  p('T5: done');
+})();
+
+// T6: contentEditable — execCommand during input event
+p('=== T6: contentEditable attacks ===');
+(function() {
+  var editable = document.createElement('div');
+  editable.contentEditable = 'true';
+  editable.style.cssText = 'width:200px;height:100px;background:#111;color:#0f0';
+  editable.innerHTML = '<b>bold</b> <i>italic</i> <u>underline</u>';
+  arena.appendChild(editable);
+  editable.focus();
+
+  // Select all and manipulate
+  var sel = window.getSelection();
+  var range = document.createRange();
+  range.selectNodeContents(editable);
+  sel.removeAllRanges();
+  sel.addRange(range);
+
+  // Execute commands during selection
+  document.execCommand('bold');
+  document.execCommand('italic');
+  document.execCommand('insertHTML', false, '<div id="injected">injected</div>');
+  p('T6: after commands, html=' + editable.innerHTML.substring(0, 60));
+
+  // Remove editable from DOM during command
+  var inputFired = false;
+  editable.addEventListener('beforeinput', function(e) {
+    if (!inputFired) {
+      inputFired = true;
+      // Remove and re-add during input event
+      arena.removeChild(editable);
+      arena.appendChild(editable);
+    }
+  });
+
+  editable.focus();
+  range = document.createRange();
+  range.selectNodeContents(editable);
+  sel.removeAllRanges();
+  sel.addRange(range);
+  document.execCommand('insertText', false, 'replaced');
+  p('T6: after remove/re-add during input: ' + editable.textContent.substring(0, 30));
+
+  arena.removeChild(editable);
+  p('T6: done');
+})();
+
+// T7: contentEditable — complex nested editing with undo/redo
+p('=== T7: undo/redo stress ===');
+(function() {
+  var editable = document.createElement('div');
+  editable.contentEditable = 'true';
+  editable.style.cssText = 'width:200px;height:100px;background:#111';
+  editable.innerHTML = 'start';
+  arena.appendChild(editable);
+  editable.focus();
+
+  // Build up undo stack
+  for (var i = 0; i < 20; i++) {
+    var range = document.createRange();
+    range.selectNodeContents(editable);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    document.execCommand('insertText', false, 'edit' + i + ' ');
+  }
+  p('T7: after 20 edits: ' + editable.textContent.substring(0, 30));
+
+  // Rapid undo/redo
+  for (var i = 0; i < 20; i++) {
+    document.execCommand('undo');
+  }
+  p('T7: after 20 undos: ' + editable.textContent.substring(0, 30));
+
+  for (var i = 0; i < 10; i++) {
+    document.execCommand('redo');
+  }
+  p('T7: after 10 redos: ' + editable.textContent.substring(0, 30));
+
+  // Remove from DOM, then undo
+  arena.removeChild(editable);
+  document.execCommand('undo');
+  p('T7: undo after remove');
+  arena.appendChild(editable);
+  p('T7: done');
+})();
+
+// T8: CSS custom property cycles
+p('=== T8: CSS var() cycles ===');
+(function() {
+  var d = document.createElement('div');
+  d.style.cssText = 'width:100px;height:100px';
+  arena.appendChild(d);
+
+  // Self-referencing custom property
+  d.style.setProperty('--a', 'var(--a)');
+  void d.offsetWidth;
+  p('T8: --a=var(--a) -> ' + getComputedStyle(d).getPropertyValue('--a'));
+
+  // Circular reference
+  d.style.setProperty('--x', 'var(--y)');
+  d.style.setProperty('--y', 'var(--x)');
+  void d.offsetWidth;
+  p('T8: --x=var(--y), --y=var(--x) -> x=' + getComputedStyle(d).getPropertyValue('--x'));
+
+  // Deep chain
+  var props = '';
+  for (var i = 0; i < 50; i++) {
+    d.style.setProperty('--v' + i, i === 0 ? '42px' : 'var(--v' + (i-1) + ')');
+  }
+  void d.offsetWidth;
+  p('T8: 50-deep chain --v49=' + getComputedStyle(d).getPropertyValue('--v49'));
+
+  // Very deep chain
+  for (var i = 0; i < 200; i++) {
+    d.style.setProperty('--d' + i, i === 0 ? '10px' : 'var(--d' + (i-1) + ')');
+  }
+  void d.offsetWidth;
+  p('T8: 200-deep chain --d199=' + getComputedStyle(d).getPropertyValue('--d199'));
+
+  arena.removeChild(d);
+  p('T8: done');
+})();
+
+setTimeout(function() { p('=== ALL DONE ==='); }, 2000);
+</script></body></html>
