@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html><head><title>v102 Parser+Mutation+Canvas</title>
+<style>body{background:#000;color:#0f0;font:11px monospace;white-space:pre-wrap;word-break:break-all}</style>
+</head><body>
+<div id="out"></div>
+<script>
+var o = document.getElementById('out');
+var l = '';
+function p(s) { l += s + '\n'; o.textContent = l; }
+p('BUILD:v102 HTML parser + mutation events + canvas boundaries');
+
+// ============================================
+// T1: Deprecated DOM Mutation Events (reentrancy)
+// ============================================
+p('');
+p('=== T1: Mutation event reentrancy ===');
+(function() {
+  var div = document.createElement('div');
+  document.body.appendChild(div);
+  var mutCount = 0;
+  var maxMut = 50;
+
+  // Test 1a: DOMNodeInserted triggers recursive insertion
+  try {
+    var container = document.createElement('div');
+    document.body.appendChild(container);
+    container.addEventListener('DOMNodeInserted', function(e) {
+      mutCount++;
+      if (mutCount < maxMut && mutCount < 10) {
+        var child = document.createElement('span');
+        child.textContent = 'mut' + mutCount;
+        container.appendChild(child);
+      }
+    });
+    var first = document.createElement('span');
+    first.textContent = 'start';
+    container.appendChild(first);
+    p('T1a: DOMNodeInserted recursive count=' + mutCount);
+    document.body.removeChild(container);
+  } catch(e) { p('T1a err: ' + e.message.substring(0,60)); }
+
+  // Test 1b: DOMNodeRemoved + re-insert during removal
+  mutCount = 0;
+  try {
+    var container2 = document.createElement('div');
+    document.body.appendChild(container2);
+    for (var i = 0; i < 20; i++) {
+      var el = document.createElement('div');
+      el.id = 'rem' + i;
+      container2.appendChild(el);
+    }
+
+    container2.addEventListener('DOMNodeRemoved', function(e) {
+      mutCount++;
+      if (mutCount < 5) {
+        // Re-insert the removed node into a different parent
+        var newParent = document.createElement('div');
+        document.body.appendChild(newParent);
+        try { newParent.appendChild(e.target); } catch(ex) {}
+      }
+    });
+
+    // Remove all children
+    while (container2.firstChild) {
+      container2.removeChild(container2.firstChild);
+    }
+    p('T1b: DOMNodeRemoved + reinsert count=' + mutCount);
+    document.body.removeChild(container2);
+  } catch(e) { p('T1b err: ' + e.message.substring(0,60)); }
+
+  // Test 1c: DOMSubtreeModified during innerHTML
+  mutCount = 0;
+  try {
+    var container3 = document.createElement('div');
+    document.body.appendChild(container3);
+    container3.addEventListener('DOMSubtreeModified', function(e) {
+      mutCount++;
+      if (mutCount === 1) {
+        // Modify innerHTML during the mutation event
+        try { e.target.innerHTML += '<b>injected</b>'; } catch(ex) {}
+      }
+    });
+    container3.innerHTML = '<p>test <em>content</em></p>';
+    p('T1c: innerHTML mutation count=' + mutCount);
+    document.body.removeChild(container3);
+  } catch(e) { p('T1c err: ' + e.message.substring(0,60)); }
+
+  // Test 1d: Mutation event + adoptNode
+  mutCount = 0;
+  try {
+    var doc2 = document.implementation.createHTMLDocument('');
+    var container4 = document.createElement('div');
+    document.body.appendChild(container4);
+    container4.addEventListener('DOMNodeRemoved', function(e) {
+      mutCount++;
+      if (mutCount < 3) {
+        // Adopt the node into another document during removal
+        try { doc2.adoptNode(e.target); } catch(ex) {}
+      }
+    });
+    for (var i = 0; i < 5; i++) container4.appendChild(document.createElement('p'));
+    while (container4.firstChild) container4.removeChild(container4.firstChild);
+    p('T1d: adoptNode during removal count=' + mutCount);
+    document.body.removeChild(container4);
+  } catch(e) { p('T1d err: ' + e.message.substring(0,60)); }
+
+  // Test 1e: Mutation event + Range operations
+  mutCount = 0;
+  try {
+    var container5 = document.createElement('div');
+    container5.innerHTML = '<p>one</p><p>two</p><p>three</p><p>four</p><p>five</p>';
+    document.body.appendChild(container5);
+
+    container5.addEventListener('DOMNodeRemoved', function(e) {
+      mutCount++;
+      if (mutCount < 3) {
+        // Extract via Range during removal
+        try {
+          var range = document.createRange();
+          range.selectNodeContents(container5);
+          var frag = range.extractContents();
+          container5.appendChild(frag);
+        } catch(ex) {}
+      }
+    });
+
+    var range = document.createRange();
+    range.selectNode(container5.children[2]);
+    range.deleteContents();
+    p('T1e: Range + mutation count=' + mutCount);
+    document.body.removeChild(container5);
+  } catch(e) { p('T1e err: ' + e.message.substring(0,60)); }
+
+  p('T1: mutation event tests done');
+})();
+
+// ============================================
+// T2: contentEditable reentrancy
+// ============================================
+p('');
+p('=== T2: contentEditable reentrancy ===');
+(function() {
+  try {
+    var editable = document.createElement('div');
+    editable.contentEditable = true;
+    editable.innerHTML = '<p>line one</p><p>line two</p><p>line three</p>';
+    document.body.appendChild(editable);
+    editable.focus();
+
+    var inputCount = 0;
+    editable.addEventListener('beforeinput', function(e) {
+      inputCount++;
+      if (inputCount < 3) {
+        // Modify DOM during beforeinput
+        try {
+          var newP = document.createElement('p');
+          newP.textContent = 'injected-' + inputCount;
+          editable.insertBefore(newP, editable.firstChild);
+        } catch(ex) {}
+      }
+    });
+
+    editable.addEventListener('input', function(e) {
+      if (inputCount < 5) {
+        // Replace all content during input event
+        try {
+          editable.innerHTML = '<p>replaced-' + inputCount + '</p>';
+        } catch(ex) {}
+      }
+    });
+
+    // Programmatic editing
+    var sel = window.getSelection();
+    sel.selectAllChildren(editable);
+    document.execCommand('insertText', false, 'REPLACED');
+    p('T2a: insertText during beforeinput count=' + inputCount);
+
+    // execCommand during mutation
+    editable.innerHTML = '<p>test <b>bold</b> text</p>';
+    sel.selectAllChildren(editable);
+    document.execCommand('bold');
+    p('T2b: bold command survived');
+
+    // insertHTML with script
+    editable.innerHTML = '<p>safe</p>';
+    sel.selectAllChildren(editable);
+    document.execCommand('insertHTML', false, '<img src=x onerror="p(\'T2c: onerror in contentEditable\')"><div>injected</div>');
+    p('T2c: insertHTML survived, children=' + editable.children.length);
+
+    // Delete + undo cycle
+    editable.innerHTML = '<p>one</p><p>two</p><p>three</p>';
+    sel.selectAllChildren(editable);
+    document.execCommand('delete');
+    p('T2d: after delete, children=' + editable.children.length);
+    document.execCommand('undo');
+    p('T2d: after undo, children=' + editable.children.length);
+    document.execCommand('undo');
+    p('T2d: after undo2, children=' + editable.children.length);
+
+    document.body.removeChild(editable);
+    p('T2: contentEditable tests done');
+  } catch(e) { p('T2 err: ' + e.message.substring(0,60)); }
+})();
+
+// ============================================
+// T3: HTML parser edge cases (table foster parenting)
+// ============================================
+p('');
+p('=== T3: HTML parser ===');
+(function() {
+  // Foster parenting: content inside table but outside td/th
+  try {
+    var div = document.createElement('div');
+    div.innerHTML = '<table><tr><div>foster1</div><td>cell</td></tr></table>';
+    p('T3a: foster parent children=' + div.childNodes.length + ' first=' + div.firstChild.nodeName);
+  } catch(e) { p('T3a err: ' + e.message.substring(0,60)); }
+
+  // Deeply nested formatting elements (adoption agency algorithm)
+  try {
+    var html = '';
+    for (var i = 0; i < 100; i++) html += '<b><i><u>';
+    html += 'text';
+    for (var i = 0; i < 100; i++) html += '</u></i></b>';
+    var div2 = document.createElement('div');
+    div2.innerHTML = html;
+    p('T3b: 100-deep formatting tags, depth=' + measureDepth(div2));
+  } catch(e) { p('T3b err: ' + e.message.substring(0,60)); }
+
+  function measureDepth(el) {
+    var d = 0, n = el;
+    while (n.firstElementChild) { d++; n = n.firstElementChild; }
+    return d;
+  }
+
+  // Misnested formatting (triggers adoption agency)
+  try {
+    var div3 = document.createElement('div');
+    div3.innerHTML = '<p><b>bold <i>bold-italic </b> just-italic</i> plain</p>';
+    p('T3c: misnested B/I tags survived');
+  } catch(e) { p('T3c err: ' + e.message.substring(0,60)); }
+
+  // Table parsing with select inside
+  try {
+    var div4 = document.createElement('div');
+    div4.innerHTML = '<table><tr><td><select><option>opt1<option>opt2</select></td><td><select><option>opt3<table><tr><td>nested</td></tr></table></option></select></td></tr></table>';
+    p('T3d: select+table nesting survived');
+  } catch(e) { p('T3d err: ' + e.message.substring(0,60)); }
+
+  // Template element with scripts
+  try {
+    var div5 = document.createElement('div');
+    div5.innerHTML = '<template><script>var x = 1;<\/script><template><script>var y = 2;<\/script></template></template>';
+    var tmpl = div5.querySelector('template');
+    p('T3e: template content childNodes=' + tmpl.content.childNodes.length);
+    // Clone template content and insert
+    var clone = tmpl.content.cloneNode(true);
+    document.body.appendChild(clone);
+    p('T3e: template clone inserted');
+  } catch(e) { p('T3e err: ' + e.message.substring(0,60)); }
+
+  // Extreme nesting depth
+  try {
+    var html2 = '';
+    for (var i = 0; i < 500; i++) html2 += '<div>';
+    html2 += 'deep';
+    for (var i = 0; i < 500; i++) html2 += '</div>';
+    var div6 = document.createElement('div');
+    div6.innerHTML = html2;
+    p('T3f: 500-deep divs, depth=' + measureDepth(div6));
+  } catch(e) { p('T3f err: ' + e.message.substring(0,60)); }
+
+  p('T3: HTML parser tests done');
+})();
+
+// ============================================
+// T4: Canvas 2D buffer boundaries
+// ============================================
+p('');
+p('=== T4: Canvas 2D boundaries ===');
+(function() {
+  // Large canvas
+  try {
+    var c = document.createElement('canvas');
+    c.width = 4096; c.height = 4096;
+    var ctx = c.getContext('2d');
+    if (ctx) {
+      p('T4a: 4096x4096 canvas created');
+      var imgData = ctx.createImageData(4096, 4096);
+      p('T4a: ImageData created, len=' + imgData.data.length);
+      // Fill with pattern
+      for (var i = 0; i < imgData.data.length; i += 4) {
+        imgData.data[i] = 0xFF; imgData.data[i+3] = 0xFF;
+      }
+      ctx.putImageData(imgData, 0, 0);
+      p('T4a: putImageData done');
+
+      // Read back at boundary
+      var readBack = ctx.getImageData(4095, 4095, 1, 1);
+      p('T4a: boundary pixel r=' + readBack.data[0] + ' a=' + readBack.data[3]);
+    }
+  } catch(e) { p('T4a err: ' + e.message.substring(0,60)); }
+
+  // putImageData with negative offsets
+  try {
+    var c2 = document.createElement('canvas');
+    c2.width = 100; c2.height = 100;
+    var ctx2 = c2.getContext('2d');
+    var imgData2 = ctx2.createImageData(200, 200);
+    for (var i = 0; i < imgData2.data.length; i++) imgData2.data[i] = 0xAA;
+    ctx2.putImageData(imgData2, -50, -50);
+    p('T4b: putImageData negative offset survived');
+    var rb = ctx2.getImageData(0, 0, 1, 1);
+    p('T4b: pixel after neg offset: r=' + rb.data[0]);
+  } catch(e) { p('T4b err: ' + e.message.substring(0,60)); }
+
+  // putImageData with dirty rect extending beyond canvas
+  try {
+    var c3 = document.createElement('canvas');
+    c3.width = 50; c3.height = 50;
+    var ctx3 = c3.getContext('2d');
+    var imgData3 = ctx3.createImageData(100, 100);
+    for (var i = 0; i < imgData3.data.length; i++) imgData3.data[i] = 0xBB;
+    ctx3.putImageData(imgData3, 0, 0, -10, -10, 200, 200);
+    p('T4c: putImageData oversized dirty rect survived');
+  } catch(e) { p('T4c err: ' + e.message.substring(0,60)); }
+
+  // drawImage from canvas to itself with overlap
+  try {
+    var c4 = document.createElement('canvas');
+    c4.width = 200; c4.height = 200;
+    var ctx4 = c4.getContext('2d');
+    ctx4.fillStyle = '#FF0000';
+    ctx4.fillRect(0, 0, 200, 200);
+    // Self-draw with overlapping regions
+    for (var i = 0; i < 50; i++) {
+      ctx4.drawImage(c4, 0, 0, 200, 200, i, i, 200, 200);
+    }
+    p('T4d: 50 self-draws with overlap survived');
+  } catch(e) { p('T4d err: ' + e.message.substring(0,60)); }
+
+  // createImageBitmap edge cases
+  if (typeof createImageBitmap !== 'undefined') {
+    try {
+      var c5 = document.createElement('canvas');
+      c5.width = 10; c5.height = 10;
+      c5.getContext('2d').fillRect(0, 0, 10, 10);
+
+      // Crop beyond bounds
+      createImageBitmap(c5, -5, -5, 20, 20).then(function(bmp) {
+        p('T4e: createImageBitmap crop beyond bounds: ' + bmp.width + 'x' + bmp.height);
+        bmp.close();
+      }).catch(function(e) { p('T4e err: ' + e.message.substring(0,60)); });
+
+      // Zero-size crop
+      createImageBitmap(c5, 0, 0, 0, 0).then(function(bmp) {
+        p('T4f: zero-size bitmap: ' + bmp.width + 'x' + bmp.height);
+        bmp.close();
+      }).catch(function(e) { p('T4f err: ' + e.message.substring(0,60)); });
+
+    } catch(e) { p('T4e err: ' + e.message.substring(0,60)); }
+  }
+
+  // toBlob + URL.createObjectURL + revoke race
+  try {
+    var c6 = document.createElement('canvas');
+    c6.width = 100; c6.height = 100;
+    c6.getContext('2d').fillRect(0, 0, 100, 100);
+    c6.toBlob(function(blob) {
+      var url = URL.createObjectURL(blob);
+      // Immediately revoke while loading
+      var img = new Image();
+      img.src = url;
+      URL.revokeObjectURL(url);
+      img.onload = function() { p('T4g: revoked URL loaded! w=' + img.width); };
+      img.onerror = function() { p('T4g: revoked URL failed (expected)'); };
+    });
+    p('T4g: toBlob+revoke race started');
+  } catch(e) { p('T4g err: ' + e.message.substring(0,60)); }
+
+  p('T4: canvas tests done');
+})();
+
+setTimeout(function() { p(''); p('=== ALL DONE ==='); }, 5000);
+</script></body></html>
