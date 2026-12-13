@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html><head><title>v83c T8-T10</title>
+<style>
+body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}
+#arena{position:absolute;left:-9999px;top:0;width:200px;height:200px;overflow:hidden}
+@keyframes slide { from { transform: translateX(0); } to { transform: translateX(100px); } }
+@keyframes fade { from { opacity: 1; } to { opacity: 0; } }
+.anim1 { animation: slide 2s linear infinite; }
+.anim2 { animation: fade 2s linear infinite; }
+</style>
+</head><body>
+<div id="arena"></div>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v83c tests 8-10 only');
+
+// Test 8: Pseudo-element animation + removal
+p('=== T8: pseudo anim ===');
+try {
+  var style8 = document.createElement('style');
+  style8.textContent = '.ps8::before { content: "X"; animation: fade 1s linear infinite; } .ps8::after { content: "Y"; animation: slide 1s linear infinite; }';
+  document.head.appendChild(style8);
+  var d8 = document.createElement('div');
+  d8.className = 'ps8';
+  d8.style.cssText = 'width:50px;height:50px';
+  arena.appendChild(d8);
+  setTimeout(function() {
+    d8.className = '';
+    void d8.offsetWidth;
+    arena.removeChild(d8);
+    document.head.removeChild(style8);
+    p('T8: pseudo removed');
+  }, 100);
+} catch(e) { p('t8 err: ' + e.message); }
+
+// Test 9: Table layout recalc during deletion
+p('=== T9: table layout ===');
+try {
+  var t9 = document.createElement('table');
+  t9.style.cssText = 'width:200px;table-layout:fixed';
+  for (var r = 0; r < 5; r++) {
+    var tr = document.createElement('tr');
+    for (var c = 0; c < 5; c++) {
+      var td = document.createElement('td');
+      td.textContent = r + ',' + c;
+      tr.appendChild(td);
+    }
+    t9.appendChild(tr);
+  }
+  arena.appendChild(t9);
+  void t9.offsetWidth;
+  var rows = t9.querySelectorAll('tr');
+  for (var r = 0; r < rows.length; r++) {
+    if (rows[r].cells.length > 2) rows[r].deleteCell(2);
+  }
+  void t9.offsetWidth;
+  arena.removeChild(t9);
+  p('T9: table done');
+} catch(e) { p('t9 err: ' + e.message); }
+
+// Test 10: rAF removes animated elements
+p('=== T10: rAF stack ===');
+try {
+  var els = [];
+  for (var i = 0; i < 20; i++) {
+    var d = document.createElement('div');
+    d.className = (i % 2 === 0) ? 'anim1' : 'anim2';
+    d.style.cssText = 'width:10px;height:10px;background:white;display:inline-block';
+    arena.appendChild(d);
+    els.push(d);
+  }
+  var fr = 0;
+  function raf() {
+    fr++;
+    if (fr < 5) {
+      for (var i = els.length - 1; i >= 0; i -= 2) {
+        if (els[i].parentNode) els[i].parentNode.removeChild(els[i]);
+        els.splice(i, 1);
+      }
+      requestAnimationFrame(raf);
+    } else {
+      for (var i = 0; i < els.length; i++) {
+        if (els[i].parentNode) els[i].parentNode.removeChild(els[i]);
+      }
+      p('T10: rAF done frames=' + fr);
+    }
+  }
+  requestAnimationFrame(raf);
+} catch(e) { p('t10 err: ' + e.message); }
+
+setTimeout(function() { p('=== DONE ==='); }, 1000);
+</script></body></html>

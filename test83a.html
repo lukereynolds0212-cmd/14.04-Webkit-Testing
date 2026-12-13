@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html><head><title>v83a T1-T3</title>
+<style>
+body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}
+#arena{position:absolute;left:-9999px;top:0;width:200px;height:200px;overflow:hidden}
+@keyframes slide { from { transform: translateX(0); } to { transform: translateX(100px); } }
+@keyframes fade { from { opacity: 1; } to { opacity: 0; } }
+.anim1 { animation: slide 2s linear infinite; }
+.trans1 { transition: all 2s linear; }
+</style>
+</head><body>
+<div id="arena"></div>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v83a tests 1-3 only');
+
+// Test 1: Remove animated element during animationstart
+p('=== T1: remove during animationstart ===');
+try {
+  var d1 = document.createElement('div');
+  d1.className = 'anim1';
+  d1.style.cssText = 'width:50px;height:50px;background:red';
+  arena.appendChild(d1);
+  d1.addEventListener('animationstart', function(e) {
+    p('anim started');
+    d1.parentNode.removeChild(d1);
+    p('removed during animationstart');
+  });
+} catch(e) { p('t1 err: ' + e.message); }
+
+// Test 2: Swap animation class mid-animation
+p('=== T2: animation swap ===');
+try {
+  var d2 = document.createElement('div');
+  d2.className = 'anim1';
+  d2.style.cssText = 'width:50px;height:50px;background:blue';
+  arena.appendChild(d2);
+  setTimeout(function() {
+    d2.style.animation = 'fade 0.1s linear';
+    setTimeout(function() {
+      d2.style.animation = 'none';
+      if (d2.parentNode) arena.removeChild(d2);
+      p('T2: swapped and removed');
+    }, 50);
+  }, 50);
+} catch(e) { p('t2 err: ' + e.message); }
+
+// Test 3: Reparent during transition
+p('=== T3: transition reparent ===');
+try {
+  var p3a = document.createElement('div');
+  var p3b = document.createElement('div');
+  arena.appendChild(p3a);
+  arena.appendChild(p3b);
+  var d3 = document.createElement('div');
+  d3.className = 'trans1';
+  d3.style.cssText = 'width:50px;height:50px;background:green;opacity:1';
+  p3a.appendChild(d3);
+  void d3.offsetWidth;
+  d3.style.opacity = '0';
+  setTimeout(function() {
+    p3b.appendChild(d3);
+    p('T3: reparented');
+    setTimeout(function() {
+      if (p3a.parentNode) arena.removeChild(p3a);
+      if (p3b.parentNode) arena.removeChild(p3b);
+      p('T3: cleanup');
+    }, 100);
+  }, 50);
+} catch(e) { p('t3 err: ' + e.message); }
+
+setTimeout(function() { p('=== DONE ==='); }, 1000);
+</script></body></html>

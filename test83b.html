@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html><head><title>v83b T4-T7</title>
+<style>
+body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}
+#arena{position:absolute;left:-9999px;top:0;width:200px;height:200px;overflow:hidden}
+@keyframes slide { from { transform: translateX(0); } to { transform: translateX(100px); } }
+@keyframes fade { from { opacity: 1; } to { opacity: 0; } }
+.anim1 { animation: slide 2s linear infinite; }
+.trans1 { transition: all 2s linear; }
+</style>
+</head><body>
+<div id="arena"></div>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v83b tests 4-7 only');
+
+// Test 4: getComputedStyle on removed animated element
+p('=== T4: computed style removed ===');
+try {
+  var d4 = document.createElement('div');
+  d4.className = 'anim1';
+  d4.style.cssText = 'width:50px;height:50px;background:yellow';
+  arena.appendChild(d4);
+  setTimeout(function() {
+    arena.removeChild(d4);
+    try {
+      var cs = getComputedStyle(d4);
+      p('T4: transform=' + cs.transform);
+    } catch(e) { p('T4 err: ' + e.message.substring(0,60)); }
+  }, 100);
+} catch(e) { p('t4 err: ' + e.message); }
+
+// Test 5: Style recalc in MO
+p('=== T5: MO style recalc ===');
+try {
+  var d5 = document.createElement('div');
+  d5.style.cssText = 'width:50px;height:50px;background:purple';
+  arena.appendChild(d5);
+  var mo5 = new MutationObserver(function() {
+    if (d5.parentNode) void d5.offsetWidth;
+  });
+  mo5.observe(d5, { attributes: true });
+  d5.setAttribute('data-x', '1');
+  d5.setAttribute('data-x', '2');
+  setTimeout(function() {
+    mo5.disconnect();
+    p('T5: OK');
+  }, 100);
+} catch(e) { p('t5 err: ' + e.message); }
+
+// Test 6: Custom property animation + removal
+p('=== T6: custom property ===');
+try {
+  var style6 = document.createElement('style');
+  style6.textContent = '@keyframes cp { from { --x: 0; } to { --x: 100; } } .cp { animation: cp 1s linear; }';
+  document.head.appendChild(style6);
+  var d6 = document.createElement('div');
+  d6.className = 'cp';
+  d6.style.cssText = 'width:50px;height:50px';
+  arena.appendChild(d6);
+  setTimeout(function() {
+    arena.removeChild(d6);
+    document.head.removeChild(style6);
+    p('T6: OK');
+  }, 50);
+} catch(e) { p('t6 err: ' + e.message); }
+
+// Test 7: adoptNode during transition
+p('=== T7: adoptNode transition ===');
+try {
+  var doc7 = document.implementation.createHTMLDocument('');
+  var d7 = document.createElement('div');
+  d7.className = 'trans1';
+  d7.style.cssText = 'width:50px;height:50px;background:cyan;opacity:1';
+  arena.appendChild(d7);
+  void d7.offsetWidth;
+  d7.style.opacity = '0';
+  setTimeout(function() {
+    doc7.adoptNode(d7);
+    p('T7: adopted');
+  }, 50);
+} catch(e) { p('t7 err: ' + e.message); }
+
+setTimeout(function() { p('=== DONE ==='); }, 1000);
+</script></body></html>
