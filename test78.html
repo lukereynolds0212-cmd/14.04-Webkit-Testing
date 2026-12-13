@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html><head><title>v78 DOM</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}
+#arena{position:absolute;left:-9999px;top:0;width:1px;height:1px;overflow:hidden}</style>
+</head><body>
+<div id="arena"></div>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v78 DOM attacks');
+
+var arena = document.getElementById('arena');
+
+// Test 1: MutationObserver + node removal during iteration
+p('=== T1: MutationObserver removal ===');
+try {
+  var div1 = document.createElement('div');
+  arena.appendChild(div1);
+  for (var i = 0; i < 10; i++) {
+    var c = document.createElement('span');
+    c.textContent = 'n' + i;
+    div1.appendChild(c);
+  }
+  var mo_fired = 0;
+  var mo = new MutationObserver(function(mutations) {
+    mo_fired += mutations.length;
+    if (div1.childNodes.length > 0) {
+      div1.removeChild(div1.firstChild);
+      div1.innerHTML = '<b>replaced</b>';
+    }
+  });
+  mo.observe(div1, { childList: true, subtree: true });
+  div1.removeChild(div1.lastChild);
+  setTimeout(function() {
+    p('MO fired=' + mo_fired + ' children=' + div1.childNodes.length);
+    mo.disconnect();
+  }, 100);
+} catch(e) { p('t1 err: ' + e.message); }
+
+// Test 2: Range manipulation during DOM mutation
+p('=== T2: Range + mutation ===');
+try {
+  var div2 = document.createElement('div');
+  div2.innerHTML = '<p>AAAA</p><p>BBBB</p><p>CCCC</p><p>DDDD</p>';
+  arena.appendChild(div2);
+  var range = document.createRange();
+  range.setStart(div2.firstChild.firstChild, 0);
+  range.setEnd(div2.lastChild.firstChild, 4);
+  p('range: ' + range.toString().substring(0, 20));
+  div2.removeChild(div2.childNodes[1]);
+  div2.removeChild(div2.childNodes[1]);
+  try {
+    var frag = range.extractContents();
+    p('extract after remove: ' + frag.childNodes.length + ' nodes');
+  } catch(e) { p('extract err: ' + e.message.substring(0, 60)); }
+  try {
+    p('range collapsed=' + range.collapsed);
+  } catch(e) { p('range state err: ' + e.message.substring(0, 60)); }
+} catch(e) { p('t2 err: ' + e.message); }
+
+// Test 3: Custom element lifecycle during cloneNode
+p('=== T3: CE lifecycle ===');
+try {
+  var ce_callbacks = [];
+  customElements.define('x-trap3', class extends HTMLElement {
+    connectedCallback() {
+      ce_callbacks.push('connected');
+      if (this.parentNode && this.parentNode.childNodes.length > 3) {
+        this.parentNode.innerHTML = '';
+      }
+    }
+    disconnectedCallback() { ce_callbacks.push('disconnected'); }
+  });
+  var host = document.createElement('div');
+  arena.appendChild(host);
+  for (var i = 0; i < 5; i++) host.appendChild(document.createElement('x-trap3'));
+  ce_callbacks = [];
+  try {
+    var clone = host.cloneNode(true);
+    arena.appendChild(clone);
+    p('CE clone: callbacks=' + ce_callbacks.join(','));
+    p('clone children=' + clone.childNodes.length);
+  } catch(e) { p('CE clone err: ' + e.message.substring(0, 60)); }
+} catch(e) { p('t3 err: ' + e.message); }
+
+// Test 4: Shadow DOM + slot reassignment
+p('=== T4: Shadow+slot ===');
+try {
+  var host4 = document.createElement('div');
+  arena.appendChild(host4);
+  var shadow = host4.attachShadow({ mode: 'open' });
+  shadow.innerHTML = '<slot name="a"></slot><slot name="b"></slot>';
+  var el = document.createElement('span');
+  el.slot = 'a';
+  el.textContent = 'slotted';
+  host4.appendChild(el);
+  p('slot assignment: ' + el.assignedSlot.name);
+  el.slot = 'b';
+  p('reassigned: ' + el.assignedSlot.name);
+  shadow.innerHTML = '';
+  try {
+    p('after clear: assignedSlot=' + el.assignedSlot);
+  } catch(e) { p('slot err: ' + e.message.substring(0, 60)); }
+} catch(e) { p('t4 err: ' + e.message); }
+
+// Test 5: NodeIterator with filter that modifies tree
+p('=== T5: NodeIterator ===');
+try {
+  var div5 = document.createElement('div');
+  for (var i = 0; i < 10; i++) {
+    var s = document.createElement('span');
+    s.textContent = 'x' + i;
+    div5.appendChild(s);
+  }
+  arena.appendChild(div5);
+  var removed5 = 0;
+  var iter = document.createNodeIterator(div5, NodeFilter.SHOW_ELEMENT, {
+    acceptNode: function(node) {
+      if (node.textContent === 'x5') {
+        while (div5.lastChild && div5.lastChild !== node) {
+          div5.removeChild(div5.lastChild);
+          removed5++;
+        }
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  });
+  var visited = 0;
+  while (iter.nextNode()) visited++;
+  p('NodeIterator: visited=' + visited + ' removed=' + removed5 + ' remaining=' + div5.childNodes.length);
+} catch(e) { p('t5 err: ' + e.message); }
+
+// Test 6: contentEditable execCommand with complex HTML
+p('=== T6: execCommand ===');
+try {
+  var ed = document.createElement('div');
+  ed.contentEditable = 'true';
+  ed.innerHTML = '<table><tr><td>cell1</td><td>cell2</td></tr></table>';
+  arena.appendChild(ed);
+  ed.focus();
+  var sel = window.getSelection();
+  var r = document.createRange();
+  r.selectNodeContents(ed);
+  sel.removeAllRanges();
+  sel.addRange(r);
+  document.execCommand('insertHTML', false, '<img src=x onerror=""><svg><foreignObject><div>nested</div></foreignObject></svg>');
+  p('execCommand: innerHTML=' + ed.innerHTML.substring(0, 80));
+  document.execCommand('undo');
+  p('after undo: ' + ed.innerHTML.substring(0, 80));
+} catch(e) { p('t6 err: ' + e.message); }
+
+// Test 7: beforeinput event cancellation + data modification
+p('=== T7: beforeinput ===');
+try {
+  var ed7 = document.createElement('div');
+  ed7.contentEditable = 'true';
+  ed7.textContent = 'original';
+  arena.appendChild(ed7);
+  var bi_data = null;
+  ed7.addEventListener('beforeinput', function(e) {
+    bi_data = e.inputType;
+    ed7.textContent = 'MODIFIED DURING BEFOREINPUT';
+  });
+  ed7.focus();
+  var sel7 = window.getSelection();
+  var r7 = document.createRange();
+  r7.selectNodeContents(ed7);
+  sel7.removeAllRanges();
+  sel7.addRange(r7);
+  document.execCommand('insertText', false, 'Z');
+  p('beforeinput type=' + bi_data);
+  p('result: ' + ed7.textContent.substring(0, 40));
+} catch(e) { p('t7 err: ' + e.message); }
+
+// Test 8: SVG use + foreignObject deep nesting
+p('=== T8: SVG deep ===');
+try {
+  var svgNS = 'http://www.w3.org/2000/svg';
+  var svg = document.createElementNS(svgNS, 'svg');
+  svg.setAttribute('width', '1');
+  svg.setAttribute('height', '1');
+  var current = svg;
+  for (var i = 0; i < 20; i++) {
+    var fo = document.createElementNS(svgNS, 'foreignObject');
+    fo.setAttribute('width', '1');
+    fo.setAttribute('height', '1');
+    var div = document.createElement('div');
+    var inner = document.createElementNS(svgNS, 'svg');
+    fo.appendChild(div);
+    div.appendChild(inner);
+    current.appendChild(fo);
+    current = inner;
+  }
+  arena.appendChild(svg);
+  p('SVG nest depth=20: children=' + svg.childNodes.length);
+  svg.innerHTML = '';
+  p('SVG cleared');
+} catch(e) { p('t8 err: ' + e.message); }
+
+// Test 9: CSS font-face + canvas measureText
+p('=== T9: FontFace ===');
+try {
+  if (typeof FontFace === 'undefined') { p('no FontFace API'); }
+  else {
+    var widths = [];
+    var canvas = document.createElement('canvas');
+    var ctx = canvas.getContext('2d');
+    ctx.font = '20px serif';
+    widths.push(ctx.measureText('WWWWW').width);
+    ctx.font = '20px monospace';
+    widths.push(ctx.measureText('WWWWW').width);
+    p('measureText: serif=' + widths[0].toFixed(1) + ' mono=' + widths[1].toFixed(1));
+    try {
+      var ff = new FontFace('evil', 'url(data:font/woff2;base64,AAAA)');
+      p('FontFace created: status=' + ff.status);
+      ff.load().then(function() { p('font loaded?!'); }).catch(function(e) {
+        p('font load err (expected): ' + e.message.substring(0, 40));
+      });
+    } catch(e) { p('FontFace err: ' + e.message.substring(0, 60)); }
+  }
+} catch(e) { p('t9 err: ' + e.message); }
+
+// Test 10: IntersectionObserver + ResizeObserver reentrance
+p('=== T10: Observer reentrance ===');
+try {
+  var io_count = 0, ro_count = 0;
+  var target10 = document.createElement('div');
+  target10.style.cssText = 'width:100px;height:100px;background:red';
+  arena.appendChild(target10);
+
+  var ro = new ResizeObserver(function(entries) {
+    ro_count++;
+    if (ro_count === 1) {
+      target10.style.width = '200px';
+    }
+  });
+  ro.observe(target10);
+
+  var io = new IntersectionObserver(function(entries) {
+    io_count++;
+    if (io_count === 1) {
+      target10.style.height = '200px';
+    }
+  });
+  io.observe(target10);
+
+  setTimeout(function() {
+    p('IO=' + io_count + ' RO=' + ro_count);
+    ro.disconnect();
+    io.disconnect();
+    p('=== DONE (async) ===');
+  }, 500);
+} catch(e) { p('t10 err: ' + e.message); }
+
+p('=== sync DONE ===');
+</script></body></html>
