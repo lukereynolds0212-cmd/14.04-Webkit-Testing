@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html><head><title>v94b version</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap;word-break:break-all}</style>
+</head><body>
+<div id="out"></div>
+<script>
+var o = document.getElementById('out');
+var l = '';
+function p(s) { l += s + '\n'; o.textContent = l; }
+p('BUILD:v94b version info (lightweight)');
+p('UA: ' + navigator.userAgent);
+p('platform: ' + navigator.platform);
+p('vendor: ' + navigator.vendor);
+p('productSub: ' + navigator.productSub);
+p('structuredClone: ' + (typeof structuredClone));
+p('Promise.withResolvers: ' + (typeof Promise.withResolvers));
+p('Array.fromAsync: ' + (typeof Array.fromAsync));
+p('Object.groupBy: ' + (typeof Object.groupBy));
+p('Array.at: ' + (typeof [].at));
+p('Array.toSorted: ' + (typeof [].toSorted));
+p('String.isWellFormed: ' + (typeof ''.isWellFormed));
+p('Set.union: ' + (typeof Set.prototype.union));
+p('checkVisibility: ' + (typeof document.createElement('div').checkVisibility));
+p('popover: ' + ('popover' in document.createElement('div')));
+p('dialog.showModal: ' + (typeof HTMLDialogElement.prototype.showModal));
+p('CSS.highlights: ' + (typeof CSS !== 'undefined' && typeof CSS.highlights));
+p('EventSource: ' + (typeof EventSource));
+p('WebSocket: ' + (typeof WebSocket));
+p('=== DONE ===');
+</script></body></html>
