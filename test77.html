@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html><head><title>v77 species</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}</style>
+</head><body><script>
+var log = '';
+function p(s) { log += s + '\n'; document.body.textContent = log; }
+p('BUILD:v77');
+
+// Test 1: TypedArray @@species — undersized return
+p('=== T1: TA species undersized ===');
+try {
+  var u = new Uint8Array(100);
+  for (var i = 0; i < 100; i++) u[i] = i;
+  u.constructor = { };
+  u.constructor[Symbol.species] = function(len) {
+    p('species called with len=' + len);
+    return new Uint8Array(10);
+  };
+  try {
+    var sliced = u.slice(0, 50);
+    p('slice OK! sliced.length=' + sliced.length);
+    p('sliced[0]=' + sliced[0] + ' sliced[9]=' + sliced[9]);
+    if (sliced.length < 50) p('*** UNDERSIZED SLICE ***');
+  } catch(e) { p('slice err: ' + e.message.substring(0,80)); }
+} catch(e) { p('t1 err: ' + e.message); }
+
+// Test 2: TA species — return RC object
+p('=== T2: TA species RC ===');
+try {
+  var u2 = new Uint8Array(100);
+  for (var i = 0; i < 100; i++) u2[i] = i;
+  u2.constructor = { };
+  u2.constructor[Symbol.species] = function(len) {
+    p('species RC: len=' + len);
+    return Reflect.construct(Uint8Array, [10], Float64Array);
+  };
+  try {
+    var sliced2 = u2.slice(0, 50);
+    p('RC slice OK! length=' + sliced2.length + ' byteLength=' + sliced2.byteLength);
+  } catch(e) { p('RC slice err: ' + e.message.substring(0,80)); }
+} catch(e) { p('t2 err: ' + e.message); }
+
+// Test 3: TA species — return larger different-type array
+p('=== T3: TA species type mismatch ===');
+try {
+  var u3 = new Uint8Array(100);
+  for (var i = 0; i < 100; i++) u3[i] = i;
+  u3.constructor = { };
+  u3.constructor[Symbol.species] = function(len) {
+    return new Float64Array(len);
+  };
+  try {
+    var sliced3 = u3.slice(0, 50);
+    p('F64 slice: type=' + sliced3.constructor.name + ' len=' + sliced3.length);
+    p('[0]=' + sliced3[0] + ' [49]=' + sliced3[49]);
+  } catch(e) { p('F64 slice err: ' + e.message.substring(0,80)); }
+} catch(e) { p('t3 err: ' + e.message); }
+
+// Test 4: ArrayBuffer @@species via constructor
+p('=== T4: AB species ===');
+try {
+  var ab = new ArrayBuffer(100);
+  var u4 = new Uint8Array(ab);
+  for (var i = 0; i < 100; i++) u4[i] = i;
+  ab.constructor = { };
+  ab.constructor[Symbol.species] = function(len) {
+    p('AB species: len=' + len);
+    return new ArrayBuffer(10);
+  };
+  try {
+    var sliced4 = ab.slice(0, 100);
+    p('AB slice: byteLength=' + sliced4.byteLength);
+    if (sliced4.byteLength === 10) {
+      var sv = new Uint8Array(sliced4);
+      p('*** UNDERSIZED! [0]=' + sv[0] + ' [9]=' + sv[9] + ' ***');
+    }
+  } catch(e) { p('AB slice err: ' + e.message.substring(0,80)); }
+} catch(e) { p('t4 err: ' + e.message); }
+
+// Test 5: TA.map species
+p('=== T5: TA.map species ===');
+try {
+  var u5 = new Uint8Array(100);
+  for (var i = 0; i < 100; i++) u5[i] = i;
+  u5.constructor = { };
+  u5.constructor[Symbol.species] = function(len) {
+    return new Uint8Array(10);
+  };
+  try {
+    var mapped = u5.map(function(x) { return x * 2; });
+    p('map: len=' + mapped.length + ' [0]=' + mapped[0]);
+  } catch(e) { p('map err: ' + e.message.substring(0,80)); }
+} catch(e) { p('t5 err: ' + e.message); }
+
+// Test 6: TA.filter species
+p('=== T6: TA.filter species ===');
+try {
+  var u6 = new Uint8Array(20);
+  for (var i = 0; i < 20; i++) u6[i] = i;
+  u6.constructor = { };
+  u6.constructor[Symbol.species] = function(len) {
+    p('filter species: len=' + len);
+    return new Uint8Array(2);
+  };
+  try {
+    var filtered = u6.filter(function(x) { return x > 10; });
+    p('filter: len=' + filtered.length);
+    if (filtered.length > 2) p('*** FILTER OOB ***');
+  } catch(e) { p('filter err: ' + e.message.substring(0,80)); }
+} catch(e) { p('t6 err: ' + e.message); }
+
+// Test 7: TA.subarray species
+p('=== T7: TA.subarray ===');
+try {
+  var u7 = new Uint8Array(100);
+  for (var i = 0; i < 100; i++) u7[i] = i;
+  u7.constructor = { };
+  u7.constructor[Symbol.species] = function(len) {
+    p('subarray species: len=' + len);
+    return new Uint8Array(5);
+  };
+  try {
+    var sub = u7.subarray(0, 50);
+    p('subarray: len=' + sub.length + ' byteLen=' + sub.byteLength);
+  } catch(e) { p('subarray err: ' + e.message.substring(0,80)); }
+} catch(e) { p('t7 err: ' + e.message); }
+
+// Test 8: Proxy as array-like for TA constructor
+p('=== T8: Proxy array-like ===');
+try {
+  var realData = new Uint8Array(10);
+  for (var i = 0; i < 10; i++) realData[i] = 0x41 + i;
+  var proxy = new Proxy(realData, {
+    get: function(t, prop) {
+      if (prop === 'length') return 1000;
+      if (prop === Symbol.iterator) return undefined;
+      return t[prop];
+    }
+  });
+  try {
+    var ta = new Uint8Array(proxy);
+    p('U8(proxy): len=' + ta.length + ' [0]=' + ta[0] + ' [999]=' + ta[999]);
+    if (ta.length === 1000) p('*** 1000 elements from 10-element source ***');
+  } catch(e) { p('U8(proxy) err: ' + e.message.substring(0,80)); }
+} catch(e) { p('t8 err: ' + e.message); }
+
+// Test 9: valueOf during TA constructor with length
+p('=== T9: valueOf in TA ctor ===');
+try {
+  var ab9 = new ArrayBuffer(100);
+  var evil = {
+    valueOf: function() {
+      p('valueOf called! detaching...');
+      try {
+        structuredClone(new Uint8Array(ab9), { transfer: [ab9] });
+        p('detached during valueOf!');
+      } catch(e) { p('detach err: ' + e.message.substring(0,40)); }
+      return 0;
+    }
+  };
+  try {
+    var view = new DataView(ab9, evil, 50);
+    p('DV created! byteLength=' + view.byteLength);
+    try {
+      p('dv[0]=' + view.getUint8(0));
+    } catch(e) { p('DV read err: ' + e.message.substring(0,60)); }
+  } catch(e) { p('DV ctor err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t9 err: ' + e.message); }
+
+// Test 10: valueOf detach during TA.set offset
+p('=== T10: valueOf detach set ===');
+try {
+  var ab10 = new ArrayBuffer(100);
+  var target = new Uint8Array(ab10);
+  var src = [1, 2, 3, 4, 5];
+  var evil2 = {
+    valueOf: function() {
+      p('set valueOf! detaching...');
+      try {
+        structuredClone(target, { transfer: [ab10] });
+        p('detached!');
+      } catch(e) { p('set detach err: ' + e.message.substring(0,40)); }
+      return 0;
+    }
+  };
+  try {
+    target.set(src, evil2);
+    p('set OK! target[0]=' + target[0]);
+  } catch(e) { p('set err: ' + e.message.substring(0,80)); }
+} catch(e) { p('t10 err: ' + e.message); }
+
+p('=== DONE ===');
+</script></body></html>
