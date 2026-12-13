@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html><head><title>v94 version+ws</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}</style>
+</head><body>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v94 version info + WebSocket + font attacks');
+
+// CRITICAL: Get exact version info
+p('=== VERSION INFO ===');
+p('userAgent: ' + navigator.userAgent);
+p('appVersion: ' + navigator.appVersion);
+p('platform: ' + navigator.platform);
+p('product: ' + navigator.product);
+p('vendor: ' + navigator.vendor);
+p('vendorSub: ' + navigator.vendorSub);
+try { p('buildID: ' + navigator.buildID); } catch(e) {}
+try { p('oscpu: ' + navigator.oscpu); } catch(e) {}
+try { p('productSub: ' + navigator.productSub); } catch(e) {}
+
+// Try to detect WebKit version from features
+p('=== Feature-based version detection ===');
+p('structuredClone: ' + (typeof structuredClone !== 'undefined'));
+p('CSS.highlights: ' + (typeof CSS !== 'undefined' && typeof CSS.highlights));
+p('CSS.registerProperty: ' + (typeof CSS !== 'undefined' && typeof CSS.registerProperty));
+p('Element.checkVisibility: ' + (typeof document.createElement('div').checkVisibility));
+p('navigator.userAgentData: ' + (typeof navigator.userAgentData));
+p('scheduler.postTask: ' + (typeof scheduler !== 'undefined'));
+p('Array.fromAsync: ' + (typeof Array.fromAsync));
+p('Promise.withResolvers: ' + (typeof Promise.withResolvers));
+p('Set.prototype.union: ' + (typeof Set.prototype.union));
+p('Iterator.prototype.map: ' + (typeof Iterator !== 'undefined' && typeof Iterator.prototype !== 'undefined'));
+p('String.prototype.isWellFormed: ' + (typeof ''.isWellFormed));
+p('Object.groupBy: ' + (typeof Object.groupBy));
+p('Map.groupBy: ' + (typeof Map.groupBy));
+p('Array.prototype.toSorted: ' + (typeof [].toSorted));
+p('Array.prototype.toReversed: ' + (typeof [].toReversed));
+p('Array.prototype.with: ' + (typeof [].with));
+
+// T1: WebSocket (if available)
+p('=== T1: WebSocket ===');
+(function() {
+  try {
+    p('T1: WebSocket available: ' + (typeof WebSocket));
+    // We can't connect to a real server, but we can test the constructor and error handling
+    var ws = new WebSocket('ws://localhost:1');
+    ws.binaryType = 'arraybuffer';
+    p('T1: created ws, readyState=' + ws.readyState + ' binaryType=' + ws.binaryType);
+    ws.onopen = function() { p('T1: connected (unexpected)'); };
+    ws.onerror = function() { p('T1: error (expected - no server)'); };
+    ws.onclose = function(e) {
+      p('T1: closed, code=' + e.code + ' reason=' + e.reason + ' clean=' + e.wasClean);
+    };
+
+    // Try sending before connected
+    try {
+      ws.send('hello');
+      p('T1: send before connect OK');
+    } catch(e) { p('T1: send err: ' + e.message.substring(0,50)); }
+
+    // Try sending ArrayBuffer
+    try {
+      ws.send(new ArrayBuffer(10));
+      p('T1: send AB before connect OK');
+    } catch(e) { p('T1: send AB err: ' + e.message.substring(0,50)); }
+
+    // Try sending Blob
+    try {
+      ws.send(new Blob(['data']));
+      p('T1: send Blob before connect OK');
+    } catch(e) { p('T1: send Blob err: ' + e.message.substring(0,50)); }
+
+    // Close
+    try { ws.close(); } catch(e) {}
+  } catch(e) { p('T1 err: ' + e.message.substring(0,50)); }
+})();
+
+// T2: @font-face with data URI (unusual font data)
+p('=== T2: font loading ===');
+(function() {
+  try {
+    // Create a minimal invalid WOFF2 font via data URI
+    var fakeFont = btoa(String.fromCharCode.apply(null, [
+      0x77, 0x4F, 0x46, 0x32, // wOF2 signature
+      0x00, 0x01, 0x00, 0x00, // version
+      0x00, 0x00, 0x00, 0x00, // length (invalid)
+      0x00, 0x00, 0x00, 0x00, // numTables
+      0x00, 0x00, 0x00, 0x00, // reserved
+      0x00, 0x00, 0x00, 0x00, // totalSfntSize
+      0x00, 0x00, 0x00, 0x00, // totalCompressedSize
+    ]));
+
+    var style = document.createElement('style');
+    style.textContent = '@font-face { font-family: "CrashFont"; src: url(data:font/woff2;base64,' + fakeFont + '); }';
+    document.head.appendChild(style);
+
+    var testDiv = document.createElement('div');
+    testDiv.style.fontFamily = '"CrashFont", monospace';
+    testDiv.textContent = 'Testing crash font ABCDEFG';
+    document.body.appendChild(testDiv);
+    void testDiv.offsetWidth;
+
+    p('T2: @font-face with invalid WOFF2 OK');
+
+    // Try FontFace API with invalid data
+    var ff = new FontFace('CrashFont2', 'url(data:font/woff2;base64,' + fakeFont + ')');
+    ff.load().then(function() {
+      p('T2: FontFace loaded (unexpected)');
+    }).catch(function(e) {
+      p('T2: FontFace load err: ' + e.message.substring(0,50));
+    });
+
+    // Try with extremely long family name
+    try {
+      var longName = 'A'.repeat(10000);
+      var ff2 = new FontFace(longName, 'url(data:font/woff2;base64,' + fakeFont + ')');
+      p('T2: long family name OK, name.length=' + ff2.family.length);
+    } catch(e) { p('T2: long name err: ' + e.message.substring(0,50)); }
+
+    document.head.removeChild(style);
+    document.body.removeChild(testDiv);
+  } catch(e) { p('T2 err: ' + e.message.substring(0,50)); }
+})();
+
+// T3: EventSource (if available)
+p('=== T3: EventSource ===');
+(function() {
+  try {
+    p('T3: EventSource: ' + (typeof EventSource));
+    if (typeof EventSource !== 'undefined') {
+      var es = new EventSource('data:text/event-stream,data:test\n\n');
+      es.onmessage = function(e) { p('T3: message: ' + e.data); };
+      es.onerror = function() { p('T3: error'); es.close(); };
+      setTimeout(function() { es.close(); }, 500);
+    }
+  } catch(e) { p('T3 err: ' + e.message.substring(0,50)); }
+})();
+
+// T4: CSS @counter-style (if available)
+p('=== T4: @counter-style ===');
+(function() {
+  try {
+    var style = document.createElement('style');
+    style.textContent = '@counter-style custom { system: cyclic; symbols: "X" "Y" "Z"; suffix: ") "; }';
+    document.head.appendChild(style);
+    var valid = style.sheet.cssRules.length > 0;
+    p('T4: @counter-style: ' + valid);
+    if (valid) {
+      var list = document.createElement('ol');
+      list.style.listStyleType = 'custom';
+      for (var i = 0; i < 5; i++) {
+        var li = document.createElement('li');
+        li.textContent = 'item' + i;
+        list.appendChild(li);
+      }
+      document.body.appendChild(list);
+      void list.offsetWidth;
+      p('T4: counter-style rendered OK');
+      document.body.removeChild(list);
+    }
+    document.head.removeChild(style);
+  } catch(e) { p('T4 err: ' + e.message.substring(0,50)); }
+})();
+
+// T5: CSS aspect-ratio (if available)
+p('=== T5: aspect-ratio ===');
+(function() {
+  var d = document.createElement('div');
+  d.style.cssText = 'width:100px;aspect-ratio:16/9';
+  document.body.appendChild(d);
+  void d.offsetWidth;
+  var cs = getComputedStyle(d);
+  p('T5: aspect-ratio: ' + cs.aspectRatio);
+  p('T5: computed height: ' + d.getBoundingClientRect().height);
+
+  // Rapid aspect ratio changes
+  for (var i = 1; i <= 20; i++) {
+    d.style.aspectRatio = i + '/' + (21 - i);
+    void d.offsetWidth;
+  }
+  p('T5: 20 aspect-ratio changes OK');
+  document.body.removeChild(d);
+})();
+
+// T6: CSS backdrop-filter (if available)
+p('=== T6: backdrop-filter ===');
+(function() {
+  var d = document.createElement('div');
+  d.style.cssText = 'position:relative;width:100px;height:100px;background:red';
+  var overlay = document.createElement('div');
+  overlay.style.cssText = 'position:absolute;inset:0;backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)';
+  d.appendChild(overlay);
+  document.body.appendChild(d);
+  void d.offsetWidth;
+  var cs = getComputedStyle(overlay);
+  p('T6: backdrop-filter: ' + (cs.backdropFilter || cs.webkitBackdropFilter || 'none'));
+  document.body.removeChild(d);
+})();
+
+setTimeout(function() { p('=== ALL DONE ==='); }, 2000);
+</script></body></html>
