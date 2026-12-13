@@ -512,13 +512,157 @@ var arw = {
     })();
 
 
-    // Tests 3-10 DISABLED for bisect — finding crash source
-    logger.info('=== Tests 3-10 SKIPPED (bisect) ===');
+    // === Test 3: @@species undersized TypedArray ===
+    logger.info('=== Test 3: species undersized ===');
+    (function() {
+      try {
+        var origSpecies = Float64Array[Symbol.species];
+        logger.info('F64 species: ' + (origSpecies ? 'exists' : typeof origSpecies));
+        Object.defineProperty(Float64Array, Symbol.species, {
+          get: function() { return function(len) {
+            logger.info('species called: len=' + len);
+            return new Float64Array(1);
+          }; },
+          configurable: true
+        });
+        var fa = new Float64Array([1.1, 2.2, 3.3, 4.4, 5.5]);
+        try {
+          var sliced = fa.slice(0, 5);
+          logger.info('slice: len=' + sliced.length + ' byteLen=' + sliced.byteLength + ' [0]=' + sliced[0] + ' [4]=' + sliced[4]);
+        } catch(e) { logger.info('slice err: ' + e.message.substring(0,80)); }
+        try {
+          var mapped = fa.map(function(x) { return x * 2; });
+          logger.info('map: len=' + mapped.length + ' byteLen=' + mapped.byteLength);
+        } catch(e) { logger.info('map err: ' + e.message.substring(0,80)); }
+        try {
+          var filtered = fa.filter(function(x) { return x > 2; });
+          logger.info('filter: len=' + filtered.length + ' byteLen=' + filtered.byteLength);
+        } catch(e) { logger.info('filter err: ' + e.message.substring(0,80)); }
+        delete Float64Array[Symbol.species];
+      } catch(e) { logger.info('test3 err: ' + e.message); }
+    })();
+
+    // === Test 4: Reflect.construct type confusion ===
+    logger.info('=== Test 4: Reflect.construct ===');
+    (function() {
+      try {
+        try {
+          var r1 = Reflect.construct(ArrayBuffer, [100], Float64Array);
+          logger.info('RC AB->F64: type=' + r1.constructor.name + ' len=' + (r1.length||'N/A') + ' byteLen=' + (r1.byteLength||'N/A'));
+        } catch(e) { logger.info('RC AB->F64 err: ' + e.message.substring(0,80)); }
+        try {
+          var r2 = Reflect.construct(Float64Array, [10], ArrayBuffer);
+          logger.info('RC F64->AB: type=' + r2.constructor.name + ' len=' + (r2.length||'N/A') + ' byteLen=' + (r2.byteLength||'N/A'));
+        } catch(e) { logger.info('RC F64->AB err: ' + e.message.substring(0,80)); }
+        try {
+          var r3 = Reflect.construct(Uint8Array, [100], Float64Array);
+          logger.info('RC U8->F64: type=' + r3.constructor.name + ' len=' + r3.length + ' byteLen=' + r3.byteLength);
+          r3[0] = 1.5;
+          logger.info('RC U8->F64 [0]=' + r3[0] + ' (expect 1 if U8, 1.5 if F64)');
+        } catch(e) { logger.info('RC U8->F64 err: ' + e.message.substring(0,80)); }
+      } catch(e) { logger.info('test4 err: ' + e.message); }
+    })();
+
+    // === Test 5: Array.prototype methods on TypedArray ===
+    logger.info('=== Test 5: Array methods on TA ===');
+    (function() {
+      try {
+        var u8 = new Uint8Array([10,20,30,40,50]);
+        try {
+          Array.prototype.push.call(u8, 60);
+          logger.info('push on U8: len=' + u8.length);
+        } catch(e) { logger.info('push err: ' + e.message.substring(0,80)); }
+        try {
+          var spliced = Array.prototype.splice.call(u8, 0, 2);
+          logger.info('splice on U8: removed=' + spliced.length + ' u8.len=' + u8.length);
+        } catch(e) { logger.info('splice err: ' + e.message.substring(0,80)); }
+        try {
+          Array.prototype.unshift.call(u8, 99, 98);
+          logger.info('unshift on U8: len=' + u8.length);
+        } catch(e) { logger.info('unshift err: ' + e.message.substring(0,80)); }
+      } catch(e) { logger.info('test5 err: ' + e.message); }
+    })();
+
+    // === Test 6: structuredClone with Proxy ===
+    logger.info('=== Test 6: structuredClone+Proxy ===');
+    (function() {
+      try {
+        var trapLog = [];
+        var target = { a: 1, b: 'hello', c: [1,2,3] };
+        var prx = new Proxy(target, {
+          get: function(t, p) { trapLog.push('get:' + String(p)); return t[p]; },
+          ownKeys: function(t) { trapLog.push('ownKeys'); return Object.keys(t); },
+          getOwnPropertyDescriptor: function(t, p) { trapLog.push('desc:' + String(p)); return Object.getOwnPropertyDescriptor(t, p); }
+        });
+        try {
+          var cloned = structuredClone(prx);
+          logger.info('sc Proxy: keys=' + Object.keys(cloned).join(','));
+          logger.info('sc Proxy traps: ' + trapLog.join(','));
+        } catch(e) { logger.info('sc Proxy err: ' + e.message.substring(0,80)); }
+      } catch(e) { logger.info('test6 err: ' + e.message); }
+    })();
+
+    // === Test 7: TypedArray.from with evil iterator ===
+    logger.info('=== Test 7: TA.from+iterator ===');
+    (function() {
+      try {
+        var callCount = 0;
+        var evilIter = {};
+        evilIter[Symbol.iterator] = function() {
+          return { next: function() {
+            callCount++;
+            if (callCount <= 100) return { value: callCount, done: false };
+            return { done: true };
+          }};
+        };
+        var result = Uint8Array.from(evilIter);
+        logger.info('TA.from iter: len=' + result.length + ' calls=' + callCount);
+      } catch(e) { logger.info('test7 err: ' + e.message); }
+    })();
+
+    // === Test 8: Worker availability check ===
+    logger.info('=== Test 8: Worker check ===');
+    (function() {
+      try {
+        logger.info('Worker: ' + (typeof Worker));
+        logger.info('Blob: ' + (typeof Blob));
+        logger.info('URL.createObjectURL: ' + (typeof URL !== 'undefined' && typeof URL.createObjectURL));
+      } catch(e) { logger.info('test8 err: ' + e.message); }
+    })();
+
+    // === Test 9: JIT warmup 5M ===
+    logger.info('=== Test 9: JIT 5M ===');
+    (function() {
+      function hotFunc(x) { return (x + 1) | 0; }
+      var t0 = Date.now();
+      var r = 0;
+      for (var i = 0; i < 5000000; i++) r = hotFunc(r);
+      var t1 = Date.now();
+      var nsPerCall = ((t1 - t0) * 1000000) / 5000000;
+      logger.info('JIT 5M: ' + (t1-t0) + 'ms r=' + r + ' ns/call=' + nsPerCall.toFixed(1));
+      logger.info('JIT: ' + (nsPerCall < 20 ? 'LIKELY JIT' : 'NO JIT (baseline)'));
+    })();
+
+    // === Test 10: Prototype chain manipulation ===
+    logger.info('=== Test 10: prototype chain ===');
+    (function() {
+      try {
+        var ab = new ArrayBuffer(64);
+        var origProto = Object.getPrototypeOf(ab);
+        Object.setPrototypeOf(ab, Float64Array.prototype);
+        logger.info('AB with F64 proto: len=' + ab.length + ' byteLen=' + ab.byteLength);
+        try {
+          var v = ab[0];
+          logger.info('AB[0] with F64 proto: ' + v);
+        } catch(e) { logger.info('AB[0] err: ' + e.message.substring(0,80)); }
+        Object.setPrototypeOf(ab, origProto);
+      } catch(e) { logger.info('test10 err: ' + e.message); }
+    })();
 
     // Allow async tests to complete
     setTimeout(function() {
       logger.info('=== async tests done ===');
-      throw new Error('v66 bisect test complete');
+      throw new Error('v67 full test complete');
     }, 3000);
   },
   view: function(addr) {
@@ -1540,7 +1684,7 @@ async function load_payload() {
 // ============================================================
 async function main() {
   logger.init();
-  logger.info('=== PS4 14.04 Exploit (wobkot-based) BUILD:v66 ===');
+  logger.info('=== PS4 14.04 Exploit (wobkot-based) BUILD:v67 ===');
 
   try {
     version.init();
