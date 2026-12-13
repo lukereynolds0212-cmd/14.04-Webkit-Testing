@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html><head><title>v104 RAB-proxy+locks</title>
+<style>body{background:#000;color:#0f0;font:11px monospace;white-space:pre-wrap;word-break:break-all}</style>
+</head><body>
+<div id="out"></div>
+<script>
+var o = document.getElementById('out');
+var l = '';
+function p(s) { l += s + '\n'; o.textContent = l; }
+p('BUILD:v104 RAB Proxy + TypedArray.from resize + locks + SVG');
+
+// ============================================
+// T1: RAB-backed TypedArray.from with resize in mapFn
+// ============================================
+p('');
+p('=== T1: TypedArray.from + RAB resize ===');
+(function() {
+  if (typeof ArrayBuffer.prototype.resize === 'undefined') { p('T1: no RAB'); return; }
+
+  // from() with mapFn that shrinks source RAB
+  try {
+    var rab = new ArrayBuffer(80, {maxByteLength: 800});
+    var src = new Float64Array(rab);
+    for (var i = 0; i < 10; i++) src[i] = (i + 1) * 1.1;
+    p('T1a: src before: len=' + src.length + ' [0]=' + src[0] + ' [9]=' + src[9]);
+
+    var resized = false;
+    var result = Float64Array.from(src, function(val, idx) {
+      if (idx === 3 && !resized) {
+        rab.resize(16); // Shrink to 2 float64s
+        resized = true;
+        p('T1a: RESIZED at idx=3, src.len now=' + src.length);
+      }
+      return val;
+    });
+    p('T1a: result.len=' + result.length + ' result[0]=' + result[0] + ' result[3]=' + result[3]);
+    for (var i = 0; i < result.length; i++) {
+      if (result[i] !== 0 && i > 3) p('T1a: result[' + i + ']=' + result[i] + ' !!!');
+    }
+  } catch(e) { p('T1a err: ' + e.message.substring(0,60)); }
+
+  // from() with grow during mapFn
+  try {
+    var rab2 = new ArrayBuffer(16, {maxByteLength: 800});
+    var src2 = new Float64Array(rab2);
+    src2[0] = 1.1; src2[1] = 2.2;
+    var result2 = Float64Array.from(src2, function(val, idx) {
+      if (idx === 0) {
+        rab2.resize(80); // Grow to 10 float64s
+        // Write past original boundary
+        var view = new Float64Array(rab2);
+        for (var i = 2; i < 10; i++) view[i] = (i + 1) * 1.1;
+        p('T1b: GREW at idx=0, src2.len now=' + src2.length);
+      }
+      return val;
+    });
+    p('T1b: result.len=' + result2.length + ' [0]=' + result2[0] + ' [1]=' + result2[1]);
+  } catch(e) { p('T1b err: ' + e.message.substring(0,60)); }
+
+  // copyWithin on RAB-backed TypedArray after resize
+  try {
+    var rab3 = new ArrayBuffer(40, {maxByteLength: 400});
+    var arr3 = new Uint8Array(rab3);
+    for (var i = 0; i < 40; i++) arr3[i] = i;
+    rab3.resize(20);
+    try {
+      arr3.copyWithin(0, 10, 40); // copyWithin with original indices
+      p('T1c: copyWithin after shrink, arr3[0]=' + arr3[0] + ' len=' + arr3.length);
+    } catch(e) { p('T1c: copyWithin blocked: ' + e.message.substring(0,50)); }
+  } catch(e) { p('T1c err: ' + e.message.substring(0,60)); }
+
+  // fill on RAB-backed TypedArray after resize
+  try {
+    var rab4 = new ArrayBuffer(100, {maxByteLength: 1000});
+    var arr4 = new Uint8Array(rab4);
+    rab4.resize(10);
+    arr4.fill(0xFF, 0, 100); // fill with original extent
+    p('T1d: fill after shrink, len=' + arr4.length + ' arr4[9]=' + arr4[9]);
+    rab4.resize(100);
+    p('T1d: after regrow arr4[50]=' + arr4[50]); // Was it filled?
+  } catch(e) { p('T1d err: ' + e.message.substring(0,60)); }
+
+  // structuredClone of RAB
+  try {
+    var rab5 = new ArrayBuffer(100, {maxByteLength: 500});
+    new Uint8Array(rab5).fill(0x42);
+    var cloned = structuredClone(rab5);
+    p('T1e: clone len=' + cloned.byteLength + ' resizable=' + cloned.resizable);
+    if (cloned.resizable) {
+      p('T1e: clone.max=' + cloned.maxByteLength);
+      cloned.resize(200);
+      p('T1e: clone resized to ' + cloned.byteLength);
+      p('T1e: original still ' + rab5.byteLength);
+    }
+  } catch(e) { p('T1e err: ' + e.message.substring(0,60)); }
+
+  // structuredClone with transfer of RAB
+  try {
+    var rab6 = new ArrayBuffer(100, {maxByteLength: 500});
+    new Uint8Array(rab6).fill(0x55);
+    var cloned2 = structuredClone(rab6, {transfer: [rab6]});
+    p('T1f: transfer clone len=' + cloned2.byteLength + ' resizable=' + cloned2.resizable);
+    p('T1f: original neutered len=' + rab6.byteLength);
+    if (cloned2.resizable) {
+      cloned2.resize(50);
+      p('T1f: transferred clone resized to ' + cloned2.byteLength);
+    }
+  } catch(e) { p('T1f err: ' + e.message.substring(0,60)); }
+
+  p('T1: RAB advanced tests done');
+})();
+
+// ============================================
+// T2: Proxy on TypedArray
+// ============================================
+p('');
+p('=== T2: Proxy + TypedArray ===');
+(function() {
+  // Proxy wrapping a TypedArray
+  try {
+    var ta = new Uint8Array(100);
+    for (var i = 0; i < 100; i++) ta[i] = i;
+
+    var accessLog = [];
+    var proxy = new Proxy(ta, {
+      get: function(target, prop) {
+        if (typeof prop === 'string' && !isNaN(prop)) {
+          accessLog.push(parseInt(prop));
+        }
+        return target[prop];
+      },
+      set: function(target, prop, value) {
+        target[prop] = value;
+        return true;
+      }
+    });
+
+    // Use proxy with Array methods
+    var sliced = Array.prototype.slice.call(proxy, 0, 10);
+    p('T2a: Array.slice on proxy len=' + sliced.length + ' [0]=' + sliced[0]);
+
+    // Sort through proxy
+    var arr = Array.from(proxy);
+    p('T2a: Array.from(proxy) len=' + arr.length);
+
+    // TypedArray methods on proxy
+    try {
+      Uint8Array.from(proxy);
+      p('T2b: Uint8Array.from(proxy) ok');
+    } catch(e) { p('T2b: Uint8Array.from(proxy): ' + e.message.substring(0,50)); }
+
+  } catch(e) { p('T2 err: ' + e.message.substring(0,60)); }
+
+  // Proxy on RAB-backed TypedArray with resize in getter
+  if (typeof ArrayBuffer.prototype.resize !== 'undefined') {
+    try {
+      var rab = new ArrayBuffer(80, {maxByteLength: 800});
+      var ta2 = new Float64Array(rab);
+      for (var i = 0; i < 10; i++) ta2[i] = i * 1.5;
+
+      var resizeCount = 0;
+      var proxy2 = new Proxy(ta2, {
+        get: function(target, prop) {
+          if (prop === '5' && resizeCount === 0) {
+            resizeCount++;
+            rab.resize(24); // Shrink to 3 float64s during property access
+            p('T2c: RESIZED IN PROXY GETTER! target.len=' + target.length);
+          }
+          return target[prop];
+        }
+      });
+
+      // Trigger the proxy by reading all elements
+      var values = [];
+      for (var i = 0; i < 10; i++) {
+        values.push(proxy2[i]);
+      }
+      p('T2c: values after proxy resize: ' + values.join(','));
+      p('T2c: undefined count=' + values.filter(function(v) { return v === undefined; }).length);
+    } catch(e) { p('T2c err: ' + e.message.substring(0,60)); }
+
+    // Proxy with resize in has() trap
+    try {
+      var rab2 = new ArrayBuffer(80, {maxByteLength: 800});
+      var ta3 = new Uint8Array(rab2);
+      ta3.fill(0xAA);
+
+      var proxy3 = new Proxy(ta3, {
+        has: function(target, prop) {
+          if (prop === '40') {
+            rab2.resize(10);
+            p('T2d: RESIZED IN HAS TRAP');
+          }
+          return prop in target;
+        }
+      });
+
+      // for...in triggers has trap
+      var count = 0;
+      for (var key in proxy3) { count++; if (count > 100) break; }
+      p('T2d: for..in count=' + count);
+    } catch(e) { p('T2d err: ' + e.message.substring(0,60)); }
+  }
+
+  p('T2: Proxy tests done');
+})();
+
+// ============================================
+// T3: navigator.locks
+// ============================================
+p('');
+p('=== T3: Web Locks API ===');
+(function() {
+  if (!navigator.locks) { p('T3: NOT AVAILABLE'); return; }
+
+  // Basic lock
+  try {
+    navigator.locks.request('test1', function(lock) {
+      p('T3a: acquired lock name=' + lock.name + ' mode=' + lock.mode);
+      return Promise.resolve();
+    }).then(function() { p('T3a: lock released'); });
+  } catch(e) { p('T3a err: ' + e.message.substring(0,60)); }
+
+  // Exclusive lock contention
+  try {
+    var order = [];
+    navigator.locks.request('contend', function(lock) {
+      order.push('first-acquired');
+      return new Promise(function(resolve) {
+        setTimeout(function() {
+          order.push('first-released');
+          resolve();
+        }, 100);
+      });
+    });
+    navigator.locks.request('contend', function(lock) {
+      order.push('second-acquired');
+      return Promise.resolve();
+    }).then(function() {
+      order.push('second-released');
+      p('T3b: order=' + order.join(','));
+    });
+  } catch(e) { p('T3b err: ' + e.message.substring(0,60)); }
+
+  // Shared locks
+  try {
+    navigator.locks.request('shared1', {mode: 'shared'}, function(lock) {
+      p('T3c: shared lock 1 acquired');
+      return new Promise(function(resolve) { setTimeout(resolve, 100); });
+    });
+    navigator.locks.request('shared1', {mode: 'shared'}, function(lock) {
+      p('T3c: shared lock 2 acquired (should be concurrent)');
+      return Promise.resolve();
+    });
+  } catch(e) { p('T3c err: ' + e.message.substring(0,60)); }
+
+  // Lock query
+  try {
+    navigator.locks.query().then(function(state) {
+      p('T3d: query held=' + state.held.length + ' pending=' + state.pending.length);
+    });
+  } catch(e) { p('T3d err: ' + e.message.substring(0,60)); }
+
+  // AbortController with lock
+  try {
+    var ac = new AbortController();
+    navigator.locks.request('abort-test', {signal: ac.signal}, function(lock) {
+      p('T3e: lock acquired despite abort');
+      return Promise.resolve();
+    }).catch(function(e) {
+      p('T3e: lock aborted: ' + e.message.substring(0,40));
+    });
+    ac.abort();
+  } catch(e) { p('T3e err: ' + e.message.substring(0,60)); }
+
+  // Steal lock
+  try {
+    navigator.locks.request('steal-test', function(lock) {
+      p('T3f: original lock acquired');
+      return new Promise(function(resolve) { setTimeout(resolve, 500); });
+    });
+    navigator.locks.request('steal-test', {steal: true}, function(lock) {
+      p('T3f: STOLEN lock acquired');
+      return Promise.resolve();
+    });
+  } catch(e) { p('T3f err: ' + e.message.substring(0,60)); }
+
+  // ifAvailable
+  try {
+    navigator.locks.request('busy', function(lock) {
+      return new Promise(function(resolve) { setTimeout(resolve, 500); });
+    });
+    navigator.locks.request('busy', {ifAvailable: true}, function(lock) {
+      if (lock) { p('T3g: ifAvailable got lock (unexpected)'); }
+      else { p('T3g: ifAvailable returned null (expected)'); }
+      return Promise.resolve();
+    });
+  } catch(e) { p('T3g err: ' + e.message.substring(0,60)); }
+})();
+
+// ============================================
+// T4: SVG parser attacks
+// ============================================
+p('');
+p('=== T4: SVG attacks ===');
+(function() {
+  // Complex SVG path data
+  try {
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', '10');
+    svg.setAttribute('height', '10');
+    document.body.appendChild(svg);
+
+    // Extremely long path
+    var d = 'M0,0';
+    for (var i = 0; i < 2000; i++) {
+      d += ' L' + (Math.random()*1000) + ',' + (Math.random()*1000);
+    }
+    var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+    p('T4a: 2000-segment path created, totalLen=' + (path.getTotalLength ? path.getTotalLength().toFixed(0) : 'N/A'));
+  } catch(e) { p('T4a err: ' + e.message.substring(0,60)); }
+
+  // SVG filter chain
+  try {
+    var svg2 = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg2.setAttribute('width', '100');
+    svg2.setAttribute('height', '100');
+    document.body.appendChild(svg2);
+
+    var defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+    svg2.appendChild(defs);
+
+    var filter = document.createElementNS('http://www.w3.org/2000/svg', 'filter');
+    filter.setAttribute('id', 'f1');
+    defs.appendChild(filter);
+
+    // Chain 50 filter operations
+    var prev = 'SourceGraphic';
+    for (var i = 0; i < 50; i++) {
+      var blur = document.createElementNS('http://www.w3.org/2000/svg', 'feGaussianBlur');
+      blur.setAttribute('in', prev);
+      blur.setAttribute('result', 'r' + i);
+      blur.setAttribute('stdDeviation', '0.1');
+      filter.appendChild(blur);
+      prev = 'r' + i;
+    }
+
+    var rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    rect.setAttribute('width', '100');
+    rect.setAttribute('height', '100');
+    rect.setAttribute('fill', 'red');
+    rect.setAttribute('filter', 'url(#f1)');
+    svg2.appendChild(rect);
+    p('T4b: 50-stage SVG filter chain created');
+
+    // Force render
+    rect.getBoundingClientRect();
+    p('T4b: filter chain rendered');
+  } catch(e) { p('T4b err: ' + e.message.substring(0,60)); }
+
+  // SVG animate + set + foreignObject
+  try {
+    var svg3 = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg3.setAttribute('width', '100');
+    svg3.setAttribute('height', '100');
+    document.body.appendChild(svg3);
+
+    var fo = document.createElementNS('http://www.w3.org/2000/svg', 'foreignObject');
+    fo.setAttribute('width', '100');
+    fo.setAttribute('height', '100');
+    svg3.appendChild(fo);
+
+    var div = document.createElement('div');
+    div.innerHTML = '<p>HTML inside SVG</p>';
+    fo.appendChild(div);
+
+    // Animate foreignObject dimensions
+    var anim = document.createElementNS('http://www.w3.org/2000/svg', 'animate');
+    anim.setAttribute('attributeName', 'width');
+    anim.setAttribute('values', '100;0;100;-50;200');
+    anim.setAttribute('dur', '0.1s');
+    anim.setAttribute('repeatCount', '10');
+    fo.appendChild(anim);
+    p('T4c: foreignObject + animate created');
+
+    // Use element
+    var use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttributeNS('http://www.w3.org/1999/xlink', 'href', '#f1');
+    svg3.appendChild(use);
+    p('T4c: SVG use element referencing filter');
+  } catch(e) { p('T4c err: ' + e.message.substring(0,60)); }
+
+  // SVG with recursive use/symbol
+  try {
+    var svg4 = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg4.setAttribute('width', '100');
+    svg4.setAttribute('height', '100');
+    document.body.appendChild(svg4);
+
+    var sym = document.createElementNS('http://www.w3.org/2000/svg', 'symbol');
+    sym.setAttribute('id', 'sym1');
+    var innerUse = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    innerUse.setAttributeNS('http://www.w3.org/1999/xlink', 'href', '#sym1');
+    sym.appendChild(innerUse);
+    svg4.appendChild(sym);
+
+    var outerUse = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    outerUse.setAttributeNS('http://www.w3.org/1999/xlink', 'href', '#sym1');
+    svg4.appendChild(outerUse);
+    p('T4d: recursive SVG use/symbol created');
+
+    // Force render
+    outerUse.getBoundingClientRect();
+    p('T4d: recursive use rendered');
+  } catch(e) { p('T4d err: ' + e.message.substring(0,60)); }
+
+  p('T4: SVG tests done');
+})();
+
+setTimeout(function() { p(''); p('=== ALL DONE ==='); }, 5000);
+</script></body></html>
