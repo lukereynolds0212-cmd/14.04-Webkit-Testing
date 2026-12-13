@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html><head><title>v87 transfer</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}</style>
+</head><body>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v87 buffer transfer + streams attacks');
+
+// T1: MessageChannel + transferable ArrayBuffer
+p('=== T1: MC transfer ===');
+(function() {
+  var mc = new MessageChannel();
+  var ab = new ArrayBuffer(64);
+  var u8 = new Uint8Array(ab);
+  for (var i = 0; i < 64; i++) u8[i] = i;
+
+  mc.port2.onmessage = function(e) {
+    p('T1: received AB, byteLength=' + e.data.byteLength);
+    var v = new Uint8Array(e.data);
+    p('T1: received[0..3]=' + v[0] + ',' + v[1] + ',' + v[2] + ',' + v[3]);
+  };
+
+  // Transfer AB — original should be neutered
+  try {
+    mc.port1.postMessage(ab, [ab]);
+    p('T1: posted, original byteLength=' + ab.byteLength);
+    p('T1: original u8[0]=' + u8[0] + ' u8.length=' + u8.length);
+    // Try to write to neutered buffer
+    try { u8[0] = 99; p('T1: write to neutered u8[0]=' + u8[0]); }
+    catch(e) { p('T1: write err: ' + e.message.substring(0,40)); }
+  } catch(e) { p('T1: transfer err: ' + e.message.substring(0,50)); }
+})();
+
+// T2: Transfer same AB twice — double-neuter
+p('=== T2: double transfer ===');
+(function() {
+  var mc = new MessageChannel();
+  var ab = new ArrayBuffer(32);
+
+  try {
+    mc.port1.postMessage(ab, [ab]);
+    p('T2: first transfer, byteLength=' + ab.byteLength);
+    // Try to transfer again
+    try {
+      mc.port1.postMessage(ab, [ab]);
+      p('T2: DOUBLE TRANSFER succeeded!');
+    } catch(e) { p('T2: 2nd transfer: ' + e.message.substring(0,50)); }
+  } catch(e) { p('T2: err: ' + e.message.substring(0,50)); }
+})();
+
+// T3: structuredClone with transfer
+p('=== T3: structuredClone transfer ===');
+(function() {
+  try {
+    var ab = new ArrayBuffer(64);
+    var u8 = new Uint8Array(ab);
+    for (var i = 0; i < 64; i++) u8[i] = i + 100;
+
+    var cloned = structuredClone(ab, { transfer: [ab] });
+    p('T3: original byteLength=' + ab.byteLength);
+    p('T3: cloned byteLength=' + cloned.byteLength);
+    p('T3: original u8.length=' + u8.length + ' u8[0]=' + u8[0]);
+    var v = new Uint8Array(cloned);
+    p('T3: cloned[0..3]=' + v[0] + ',' + v[1] + ',' + v[2] + ',' + v[3]);
+
+    // Try to use original view after transfer
+    try { u8[0] = 42; p('T3: write neutered u8[0]=' + u8[0]); }
+    catch(e) { p('T3: write err: ' + e.message.substring(0,40)); }
+
+    // Create new view on transferred-away AB
+    try {
+      var u8b = new Uint8Array(ab);
+      p('T3: new view on neutered: length=' + u8b.length);
+    } catch(e) { p('T3: new view err: ' + e.message.substring(0,40)); }
+  } catch(e) { p('T3: err: ' + e.message.substring(0,50)); }
+})();
+
+// T4: Transfer AB that is shared between multiple views
+p('=== T4: multi-view transfer ===');
+(function() {
+  var mc = new MessageChannel();
+  var ab = new ArrayBuffer(128);
+  var u8 = new Uint8Array(ab);
+  var u16 = new Uint16Array(ab);
+  var u32 = new Uint32Array(ab);
+  var f64 = new Float64Array(ab);
+  var dv = new DataView(ab);
+
+  mc.port2.onmessage = function(e) {
+    p('T4: received byteLength=' + e.data.byteLength);
+  };
+
+  // Fill with known pattern
+  for (var i = 0; i < 128; i++) u8[i] = i;
+
+  mc.port1.postMessage(ab, [ab]);
+  p('T4: transferred, checking views:');
+  p('T4: ab.byteLength=' + ab.byteLength);
+  p('T4: u8.length=' + u8.length + ' u8.byteLength=' + u8.byteLength);
+  p('T4: u16.length=' + u16.length);
+  p('T4: u32.length=' + u32.length);
+  p('T4: f64.length=' + f64.length);
+  try { p('T4: dv.byteLength=' + dv.byteLength); } catch(e) { p('T4: dv err: ' + e.message.substring(0,30)); }
+
+  // Try DataView operations on neutered buffer
+  try { dv.setUint32(0, 0xdeadbeef); p('T4: DV write OK!'); }
+  catch(e) { p('T4: DV write: ' + e.message.substring(0,40)); }
+  try { var val = dv.getUint32(0); p('T4: DV read=' + val); }
+  catch(e) { p('T4: DV read: ' + e.message.substring(0,40)); }
+})();
+
+// T5: ReadableStream with BYOB reader (if available)
+p('=== T5: BYOB reader ===');
+(function() {
+  try {
+    // Check if BYOB is supported
+    var rs = new ReadableStream({
+      type: 'bytes',
+      pull: function(controller) {
+        var view = controller.byobRequest ? controller.byobRequest.view : null;
+        if (view) {
+          p('T5: BYOB request! view.byteLength=' + view.byteLength);
+          view[0] = 42;
+          controller.byobRequest.respond(1);
+        } else {
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+          controller.close();
+        }
+      }
+    });
+    var reader = rs.getReader({ mode: 'byob' });
+    p('T5: BYOB reader created');
+    var buf = new Uint8Array(16);
+    reader.read(buf).then(function(result) {
+      p('T5: BYOB read done=' + result.done + ' value.length=' + (result.value ? result.value.length : 'null'));
+      p('T5: original buf.length=' + buf.length + ' buf.byteLength=' + buf.byteLength);
+    }).catch(function(e) { p('T5: BYOB read err: ' + e.message.substring(0,50)); });
+  } catch(e) { p('T5: BYOB err: ' + e.message.substring(0,50)); }
+})();
+
+// T6: CompressionStream edge cases
+p('=== T6: CompressionStream ===');
+(function() {
+  try {
+    var cs = new CompressionStream('gzip');
+    p('T6: CompressionStream created');
+
+    // Write data and read compressed output
+    var writer = cs.writable.getWriter();
+    var reader = cs.readable.getReader();
+
+    // Write a large chunk
+    var data = new Uint8Array(4096);
+    for (var i = 0; i < data.length; i++) data[i] = i & 0xff;
+
+    writer.write(data).then(function() {
+      p('T6: wrote 4KB');
+      return writer.close();
+    }).then(function() {
+      p('T6: closed writer');
+      // Read all compressed chunks
+      var chunks = [];
+      function readChunk() {
+        return reader.read().then(function(result) {
+          if (result.done) {
+            var total = 0;
+            for (var i = 0; i < chunks.length; i++) total += chunks[i].length;
+            p('T6: compressed ' + data.length + ' -> ' + total + ' bytes in ' + chunks.length + ' chunks');
+            return;
+          }
+          chunks.push(result.value);
+          return readChunk();
+        });
+      }
+      return readChunk();
+    }).catch(function(e) { p('T6: err: ' + e.message.substring(0,50)); });
+
+    // Also test DecompressionStream
+    try {
+      var ds = new DecompressionStream('gzip');
+      p('T6: DecompressionStream available');
+    } catch(e) { p('T6: no DecompressionStream'); }
+  } catch(e) { p('T6: err: ' + e.message.substring(0,50)); }
+})();
+
+// T7: Blob URL use-after-revoke
+p('=== T7: Blob URL revoke ===');
+(function() {
+  var blob = new Blob([new Uint8Array(1024)], { type: 'application/octet-stream' });
+  var url = URL.createObjectURL(blob);
+  p('T7: blob URL=' + url.substring(0, 40));
+
+  // Revoke immediately
+  URL.revokeObjectURL(url);
+
+  // Try to fetch the revoked URL
+  fetch(url).then(function(resp) {
+    p('T7: fetch revoked: status=' + resp.status);
+    return resp.arrayBuffer();
+  }).then(function(ab) {
+    p('T7: got AB from revoked! byteLength=' + ab.byteLength);
+  }).catch(function(e) {
+    p('T7: fetch revoked err: ' + e.message.substring(0, 50));
+  });
+
+  // Create blob URL, start fetch, then revoke during fetch
+  var blob2 = new Blob([new Uint8Array(65536)], { type: 'application/octet-stream' });
+  var url2 = URL.createObjectURL(blob2);
+  var fetchP = fetch(url2);
+  URL.revokeObjectURL(url2); // Revoke while fetch in progress
+  fetchP.then(function(resp) {
+    p('T7: fetch-then-revoke: status=' + resp.status);
+    return resp.arrayBuffer();
+  }).then(function(ab) {
+    p('T7: fetch-then-revoke AB: byteLength=' + ab.byteLength);
+  }).catch(function(e) {
+    p('T7: fetch-then-revoke err: ' + e.message.substring(0, 50));
+  });
+})();
+
+// T8: Response body tee + cancel
+p('=== T8: Response body tee ===');
+(function() {
+  try {
+    var data = new Uint8Array(1024);
+    for (var i = 0; i < 1024; i++) data[i] = i & 0xff;
+    var resp = new Response(data.buffer);
+
+    if (typeof resp.body.tee === 'function') {
+      var streams = resp.body.tee();
+      p('T8: teed body into ' + streams.length + ' streams');
+
+      // Cancel one stream, read the other
+      streams[0].cancel();
+      p('T8: cancelled stream[0]');
+
+      var reader = streams[1].getReader();
+      var total = 0;
+      function readT8() {
+        return reader.read().then(function(r) {
+          if (r.done) { p('T8: stream[1] read total=' + total); return; }
+          total += r.value.length;
+          return readT8();
+        });
+      }
+      readT8().catch(function(e) { p('T8: read err: ' + e.message.substring(0, 40)); });
+    } else { p('T8: no tee()'); }
+  } catch(e) { p('T8: err: ' + e.message.substring(0, 50)); }
+})();
+
+// T9: Transfer AB in valueOf callback during postMessage serialization
+p('=== T9: valueOf during serialize ===');
+(function() {
+  var mc = new MessageChannel();
+  var ab = new ArrayBuffer(64);
+  var stolen = null;
+
+  mc.port2.onmessage = function(e) {
+    p('T9: received: ' + JSON.stringify(e.data).substring(0, 60));
+  };
+
+  var evil = {
+    valueOf: function() {
+      // Try to transfer the AB during serialization of this object
+      try {
+        mc.port1.postMessage('steal', [ab]);
+        p('T9: transferred AB in valueOf!');
+      } catch(e) { p('T9: valueOf transfer: ' + e.message.substring(0,40)); }
+      return 42;
+    }
+  };
+
+  try {
+    mc.port1.postMessage({ val: evil, buf: ab }, [ab]);
+    p('T9: main post done, ab.byteLength=' + ab.byteLength);
+  } catch(e) { p('T9: main post err: ' + e.message.substring(0,50)); }
+})();
+
+// T10: Rapid create/transfer/create cycle
+p('=== T10: rapid transfer cycle ===');
+(function() {
+  var mc = new MessageChannel();
+  var received = 0;
+  mc.port2.onmessage = function(e) { received++; };
+
+  for (var i = 0; i < 100; i++) {
+    var ab = new ArrayBuffer(256);
+    new Uint8Array(ab).fill(i & 0xff);
+    try {
+      mc.port1.postMessage(ab, [ab]);
+    } catch(e) { p('T10: err at ' + i + ': ' + e.message.substring(0,30)); break; }
+  }
+  setTimeout(function() {
+    p('T10: sent 100, received=' + received);
+  }, 200);
+})();
+
+setTimeout(function() { p('=== ALL DONE ==='); }, 2000);
+</script></body></html>
