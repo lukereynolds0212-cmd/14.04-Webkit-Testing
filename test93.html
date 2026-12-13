@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html><head><title>v93 observer+layout</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}
+#arena{position:absolute;left:-9999px;top:0;width:200px;height:200px;overflow:hidden}</style>
+</head><body>
+<div id="arena"></div>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v93 observer layout mutation + CSS stress');
+var arena = document.getElementById('arena');
+
+// T1: ResizeObserver — mutate DOM in callback during layout
+p('=== T1: ResizeObserver mutation ===');
+(function() {
+  var container = document.createElement('div');
+  container.style.cssText = 'width:100px;height:100px;overflow:hidden';
+  arena.appendChild(container);
+
+  var child = document.createElement('div');
+  child.style.cssText = 'width:50px;height:50px;background:red';
+  container.appendChild(child);
+
+  var roCount = 0;
+  var ro = new ResizeObserver(function(entries) {
+    roCount++;
+    if (roCount > 20) return;
+    // Mutate DOM during layout callback!
+    for (var i = 0; i < entries.length; i++) {
+      var entry = entries[i];
+      var el = entry.target;
+      // Change size — will trigger another observation
+      if (el.style.width === '50px') {
+        el.style.width = '100px';
+        // Also add/remove children
+        var newChild = document.createElement('span');
+        newChild.textContent = 'ro' + roCount;
+        el.appendChild(newChild);
+      } else {
+        el.style.width = '50px';
+        if (el.lastChild && el.lastChild.nodeName === 'SPAN') {
+          el.removeChild(el.lastChild);
+        }
+      }
+    }
+  });
+  ro.observe(child);
+
+  // Force size changes
+  setTimeout(function() {
+    child.style.width = '75px';
+    void child.offsetWidth;
+  }, 50);
+
+  setTimeout(function() {
+    ro.disconnect();
+    p('T1: roCount=' + roCount);
+    arena.removeChild(container);
+    p('T1: done');
+  }, 500);
+})();
+
+// T2: IntersectionObserver — DOM mutation when visibility changes
+p('=== T2: IntersectionObserver mutation ===');
+(function() {
+  var scrollBox = document.createElement('div');
+  scrollBox.style.cssText = 'width:100px;height:100px;overflow:scroll';
+  arena.appendChild(scrollBox);
+
+  var spacer = document.createElement('div');
+  spacer.style.height = '300px';
+  scrollBox.appendChild(spacer);
+
+  var target = document.createElement('div');
+  target.style.cssText = 'width:80px;height:40px;background:blue';
+  target.id = 'iotarget';
+  scrollBox.appendChild(target);
+
+  var ioCount = 0;
+  var io = new IntersectionObserver(function(entries) {
+    ioCount++;
+    for (var i = 0; i < entries.length; i++) {
+      if (entries[i].isIntersecting) {
+        // Remove and re-add target when it becomes visible
+        var el = entries[i].target;
+        var parent = el.parentNode;
+        if (parent && ioCount < 10) {
+          parent.removeChild(el);
+          parent.appendChild(el);
+        }
+      }
+    }
+  }, { root: scrollBox, threshold: [0, 0.5, 1] });
+  io.observe(target);
+
+  // Scroll to bring target in/out of view
+  var scrollPos = 0;
+  var scrollDir = 10;
+  var scrollSteps = 0;
+  function doScroll() {
+    scrollSteps++;
+    if (scrollSteps > 30) {
+      io.disconnect();
+      p('T2: ioCount=' + ioCount + ' steps=' + scrollSteps);
+      arena.removeChild(scrollBox);
+      p('T2: done');
+      return;
+    }
+    scrollPos += scrollDir;
+    if (scrollPos > 250 || scrollPos < 0) scrollDir = -scrollDir;
+    scrollBox.scrollTop = scrollPos;
+    requestAnimationFrame(doScroll);
+  }
+  requestAnimationFrame(doScroll);
+})();
+
+// T3: Multicol with fragmentation + DOM mutation
+p('=== T3: multicol fragmentation ===');
+(function() {
+  var mc = document.createElement('div');
+  mc.style.cssText = 'columns:3;column-gap:10px;width:200px;height:100px;overflow:hidden;column-fill:auto';
+
+  for (var i = 0; i < 15; i++) {
+    var item = document.createElement('div');
+    item.style.cssText = 'break-inside:avoid;margin-bottom:5px;background:#333;padding:2px';
+    item.textContent = 'item' + i;
+    if (i % 3 === 0) {
+      item.style.breakBefore = 'column';
+    }
+    mc.appendChild(item);
+  }
+  arena.appendChild(mc);
+  void mc.offsetWidth;
+
+  // Mutate during layout
+  for (var round = 0; round < 10; round++) {
+    // Add items
+    var newItem = document.createElement('div');
+    newItem.style.cssText = 'break-inside:avoid;background:#555;padding:2px';
+    newItem.textContent = 'new' + round;
+    mc.insertBefore(newItem, mc.children[round % mc.children.length]);
+    void mc.offsetWidth;
+
+    // Remove items
+    if (mc.children.length > 5) {
+      mc.removeChild(mc.children[mc.children.length - 1]);
+      void mc.offsetWidth;
+    }
+
+    // Change column count
+    mc.style.columns = (2 + (round % 3));
+    void mc.offsetWidth;
+  }
+
+  p('T3: children=' + mc.children.length + ' cols=' + mc.style.columns);
+  arena.removeChild(mc);
+  p('T3: done');
+})();
+
+// T4: Flexbox — overflow + scrollbar + flex basis interaction
+p('=== T4: flexbox stress ===');
+(function() {
+  var flex = document.createElement('div');
+  flex.style.cssText = 'display:flex;flex-wrap:wrap;width:150px;height:100px;overflow:auto;align-items:stretch';
+
+  for (var i = 0; i < 10; i++) {
+    var item = document.createElement('div');
+    item.style.cssText = 'flex:0 0 ' + (30 + i * 5) + 'px;height:' + (20 + i * 10) + 'px;background:hsl(' + (i*36) + ',70%,50%);margin:2px';
+    item.textContent = 'F' + i;
+    flex.appendChild(item);
+  }
+  arena.appendChild(flex);
+
+  for (var round = 0; round < 20; round++) {
+    // Toggle flex direction
+    flex.style.flexDirection = (round % 2 === 0) ? 'row' : 'column';
+    void flex.offsetWidth;
+
+    // Change flex basis of random child
+    var idx = round % flex.children.length;
+    flex.children[idx].style.flexBasis = (10 + round * 8) + 'px';
+    void flex.offsetWidth;
+
+    // Toggle overflow (scrollbar appearance affects layout)
+    flex.style.overflow = (round % 3 === 0) ? 'hidden' : 'auto';
+    void flex.offsetWidth;
+  }
+
+  p('T4: survived 20 flex rounds');
+  arena.removeChild(flex);
+  p('T4: done');
+})();
+
+// T5: Writing-mode changes during layout
+p('=== T5: writing-mode ===');
+(function() {
+  var container = document.createElement('div');
+  container.style.cssText = 'width:200px;height:200px;writing-mode:horizontal-tb';
+
+  var inner = document.createElement('div');
+  inner.style.cssText = 'width:50%;height:50%;background:cyan;display:flex;align-items:center';
+  inner.innerHTML = '<span>text</span><div style="width:30px;height:30px;background:red"></div>';
+  container.appendChild(inner);
+  arena.appendChild(container);
+
+  var modes = ['horizontal-tb', 'vertical-rl', 'vertical-lr'];
+  for (var i = 0; i < 30; i++) {
+    container.style.writingMode = modes[i % 3];
+    inner.style.direction = (i % 2 === 0) ? 'ltr' : 'rtl';
+    void container.offsetWidth;
+
+    // Check layout integrity
+    var rect = inner.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      p('T5: ZERO rect at round ' + i);
+      break;
+    }
+  }
+
+  p('T5: survived 30 writing-mode changes');
+  arena.removeChild(container);
+  p('T5: done');
+})();
+
+// T6: Table + multicol + flexbox nesting torture
+p('=== T6: nested layout torture ===');
+(function() {
+  var outer = document.createElement('div');
+  outer.style.cssText = 'columns:2;width:200px';
+
+  var flex = document.createElement('div');
+  flex.style.cssText = 'display:flex;flex-wrap:wrap';
+
+  var table = document.createElement('table');
+  table.style.cssText = 'width:100%;border-collapse:collapse';
+
+  for (var r = 0; r < 3; r++) {
+    var tr = document.createElement('tr');
+    for (var c = 0; c < 3; c++) {
+      var td = document.createElement('td');
+      td.style.cssText = 'padding:2px;background:#333';
+
+      // Nested flex inside table inside multicol
+      var innerFlex = document.createElement('div');
+      innerFlex.style.cssText = 'display:flex;gap:2px';
+      innerFlex.innerHTML = '<span>A</span><span>B</span>';
+      td.appendChild(innerFlex);
+
+      tr.appendChild(td);
+    }
+    table.appendChild(tr);
+  }
+
+  flex.appendChild(table);
+  outer.appendChild(flex);
+  arena.appendChild(outer);
+  void outer.offsetWidth;
+
+  // Mutate nested structure
+  for (var i = 0; i < 10; i++) {
+    // Change multicol count
+    outer.style.columns = 1 + (i % 3);
+    // Change table structure
+    if (table.rows.length > 1) {
+      var row = table.rows[i % table.rows.length];
+      var newCell = document.createElement('td');
+      newCell.style.cssText = 'display:flex;padding:2px';
+      newCell.textContent = 'new' + i;
+      row.appendChild(newCell);
+    }
+    void outer.offsetWidth;
+  }
+
+  p('T6: survived nested layout torture');
+  arena.removeChild(outer);
+  p('T6: done');
+})();
+
+// T7: position:sticky + transform + overflow interaction
+p('=== T7: sticky stress ===');
+(function() {
+  var scroll = document.createElement('div');
+  scroll.style.cssText = 'width:150px;height:100px;overflow:auto';
+
+  for (var i = 0; i < 20; i++) {
+    var item = document.createElement('div');
+    if (i % 4 === 0) {
+      item.style.cssText = 'position:sticky;top:0;background:rgba(0,255,0,0.3);padding:2px;transform:translateZ(0)';
+      item.textContent = 'STICKY' + i;
+    } else {
+      item.style.cssText = 'height:30px;background:#222;margin:2px;padding:2px';
+      item.textContent = 'scroll' + i;
+    }
+    scroll.appendChild(item);
+  }
+  arena.appendChild(scroll);
+
+  // Scroll and mutate
+  for (var i = 0; i < 20; i++) {
+    scroll.scrollTop = i * 15;
+    void scroll.offsetHeight;
+
+    // Remove a sticky element while it's "stuck"
+    if (i === 10) {
+      var stickies = scroll.querySelectorAll('[style*="sticky"]');
+      if (stickies.length > 0) {
+        stickies[0].parentNode.removeChild(stickies[0]);
+        void scroll.offsetHeight;
+      }
+    }
+  }
+
+  p('T7: survived sticky stress');
+  arena.removeChild(scroll);
+  p('T7: done');
+})();
+
+setTimeout(function() { p('=== ALL DONE ==='); }, 2000);
+</script></body></html>
