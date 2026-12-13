@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html><head><title>v85 WAAPI</title>
+<style>
+body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}
+#arena{position:absolute;left:-9999px;top:0;width:200px;height:200px;overflow:hidden}
+</style>
+</head><body>
+<div id="arena"></div>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v85 Web Animations API attacks');
+var arena = document.getElementById('arena');
+
+// T1: Replay animation on removed element — does the effect still reference the element?
+p('=== T1: replay after remove ===');
+(function() {
+  var d = document.createElement('div');
+  d.style.cssText = 'width:50px;height:50px;background:red';
+  arena.appendChild(d);
+  var anim = d.animate([
+    { transform: 'translateX(0)', opacity: 1 },
+    { transform: 'translateX(100px)', opacity: 0 }
+  ], { duration: 500, fill: 'forwards' });
+
+  anim.onfinish = function() {
+    p('T1a: finished, removing element');
+    arena.removeChild(d);
+    // Element is gone, but animation object persists
+    p('T1a: effect target after remove: ' + (anim.effect ? anim.effect.target : 'null'));
+    p('T1a: effect target === d: ' + (anim.effect && anim.effect.target === d));
+    // Replay — does effect.target still point to removed element?
+    anim.play();
+    p('T1a: replayed state=' + anim.playState);
+    anim.onfinish = function() {
+      p('T1a: 2nd finish, target=' + (anim.effect ? anim.effect.target : 'null'));
+      // Try to modify the effect's keyframes while element is removed
+      try {
+        anim.effect.setKeyframes([
+          { transform: 'scale(2)', backgroundColor: 'blue' },
+          { transform: 'scale(0)', backgroundColor: 'red' }
+        ]);
+        p('T1a: setKeyframes on removed OK');
+        anim.play();
+        anim.onfinish = function() {
+          p('T1a: 3rd finish after setKeyframes');
+        };
+      } catch(e) { p('T1a: setKeyframes err: ' + e.message.substring(0,50)); }
+    };
+  };
+})();
+
+// T2: Modify KeyframeEffect target to null/different element during playback
+p('=== T2: effect target swap ===');
+(function() {
+  var d = document.createElement('div');
+  d.style.cssText = 'width:50px;height:50px;background:blue';
+  arena.appendChild(d);
+  var d2 = document.createElement('div');
+  d2.style.cssText = 'width:50px;height:50px;background:green';
+  arena.appendChild(d2);
+
+  var effect = new KeyframeEffect(d, [
+    { opacity: 1 }, { opacity: 0 }
+  ], { duration: 200, fill: 'forwards' });
+  var anim = new Animation(effect, document.timeline);
+  anim.play();
+
+  setTimeout(function() {
+    // Swap target mid-animation
+    try {
+      effect.target = d2;
+      p('T2: target swapped to d2');
+    } catch(e) { p('T2: target swap err: ' + e.message.substring(0,50)); }
+
+    setTimeout(function() {
+      // Set target to removed element
+      arena.removeChild(d);
+      try {
+        effect.target = d;
+        p('T2: target set to removed d');
+      } catch(e) { p('T2: removed target err: ' + e.message.substring(0,50)); }
+
+      // Set target to null
+      try {
+        effect.target = null;
+        p('T2: target set to null');
+        anim.play();
+        p('T2: play with null target: state=' + anim.playState);
+      } catch(e) { p('T2: null target err: ' + e.message.substring(0,50)); }
+
+      arena.removeChild(d2);
+    }, 100);
+  }, 50);
+})();
+
+// T3: Create many animations, cancel some, modify effects on cancelled ones
+p('=== T3: cancel + modify ===');
+(function() {
+  var d = document.createElement('div');
+  d.style.cssText = 'width:50px;height:50px;background:yellow';
+  arena.appendChild(d);
+
+  var anims = [];
+  for (var i = 0; i < 10; i++) {
+    anims.push(d.animate([
+      { transform: 'rotate(' + (i*36) + 'deg)' },
+      { transform: 'rotate(' + ((i+1)*36) + 'deg)' }
+    ], { duration: 1000, iterations: Infinity }));
+  }
+  p('T3: created ' + anims.length + ' animations');
+  p('T3: getAnimations=' + d.getAnimations().length);
+
+  // Cancel every other one
+  for (var i = 0; i < anims.length; i += 2) {
+    anims[i].cancel();
+  }
+  p('T3: after cancel, getAnimations=' + d.getAnimations().length);
+
+  // Try to modify cancelled animations' effects
+  for (var i = 0; i < anims.length; i += 2) {
+    try {
+      anims[i].effect.setKeyframes([{ opacity: 0 }, { opacity: 1 }]);
+      anims[i].play();
+    } catch(e) { p('T3: modify cancelled err: ' + e.message.substring(0,30)); break; }
+  }
+  p('T3: after replay cancelled, getAnimations=' + d.getAnimations().length);
+
+  // Remove element while animations running
+  arena.removeChild(d);
+  p('T3: removed, checking anims...');
+  for (var i = 0; i < anims.length; i++) {
+    var a = anims[i];
+    p('T3: anim[' + i + '] state=' + a.playState + ' target=' + (a.effect ? (a.effect.target ? 'exists' : 'null') : 'no-effect'));
+  }
+})();
+
+// T4: Animation.commitStyles() on removed element
+p('=== T4: commitStyles ===');
+(function() {
+  var d = document.createElement('div');
+  d.style.cssText = 'width:50px;height:50px;background:purple';
+  arena.appendChild(d);
+  var anim = d.animate([{ opacity: 0.5 }], { duration: 100, fill: 'forwards' });
+
+  setTimeout(function() {
+    arena.removeChild(d);
+    try {
+      if (typeof anim.commitStyles === 'function') {
+        anim.commitStyles();
+        p('T4: commitStyles on removed OK');
+        p('T4: d.style.opacity=' + d.style.opacity);
+      } else {
+        p('T4: no commitStyles');
+      }
+    } catch(e) { p('T4: commitStyles err: ' + e.message.substring(0,50)); }
+  }, 150);
+})();
+
+// T5: CSS.registerProperty + animate registered property + remove
+p('=== T5: registerProperty + animate ===');
+(function() {
+  try {
+    CSS.registerProperty({
+      name: '--my-color',
+      syntax: '<color>',
+      inherits: false,
+      initialValue: 'red'
+    });
+    p('T5: registered --my-color as <color>');
+
+    var d = document.createElement('div');
+    d.style.cssText = 'width:50px;height:50px;background:var(--my-color)';
+    arena.appendChild(d);
+
+    var anim = d.animate([
+      { '--my-color': 'red' },
+      { '--my-color': 'blue' }
+    ], { duration: 300, fill: 'forwards' });
+    p('T5: animating --my-color, state=' + anim.playState);
+
+    setTimeout(function() {
+      arena.removeChild(d);
+      try {
+        anim.effect.setKeyframes([
+          { '--my-color': 'green' },
+          { '--my-color': 'transparent' }
+        ]);
+        anim.play();
+        p('T5: replayed registered prop on removed');
+      } catch(e) { p('T5: replay err: ' + e.message.substring(0,50)); }
+    }, 100);
+  } catch(e) { p('T5: registerProperty err: ' + e.message.substring(0,60)); }
+})();
+
+// T6: Reverse/pause/updatePlaybackRate during removal
+p('=== T6: playback control during remove ===');
+(function() {
+  var d = document.createElement('div');
+  d.style.cssText = 'width:50px;height:50px;background:orange';
+  arena.appendChild(d);
+  var anim = d.animate([
+    { transform: 'translateX(0)' },
+    { transform: 'translateX(200px)' }
+  ], { duration: 2000, iterations: Infinity });
+
+  setTimeout(function() {
+    anim.reverse();
+    p('T6: reversed');
+    arena.removeChild(d);
+    p('T6: removed during reverse');
+    anim.updatePlaybackRate(10);
+    p('T6: rate updated to 10');
+    anim.pause();
+    p('T6: paused, state=' + anim.playState);
+    anim.play();
+    p('T6: replayed, state=' + anim.playState);
+    try {
+      anim.finish();
+      p('T6: finished, state=' + anim.playState);
+    } catch(e) { p('T6: finish err: ' + e.message.substring(0,40)); }
+  }, 100);
+})();
+
+// T7: document.getAnimations() — all animations in document
+p('=== T7: document.getAnimations ===');
+(function() {
+  setTimeout(function() {
+    try {
+      if (typeof document.getAnimations === 'function') {
+        var all = document.getAnimations();
+        p('T7: document.getAnimations()=' + all.length);
+        for (var i = 0; i < all.length; i++) {
+          var a = all[i];
+          p('T7: [' + i + '] state=' + a.playState + ' target=' + (a.effect && a.effect.target ? a.effect.target.tagName : 'none'));
+        }
+      } else { p('T7: no document.getAnimations'); }
+    } catch(e) { p('T7: err: ' + e.message.substring(0,40)); }
+  }, 500);
+})();
+
+// T8: KeyframeEffect with pseudo-element target
+p('=== T8: effect pseudo target ===');
+(function() {
+  try {
+    var d = document.createElement('div');
+    d.style.cssText = 'width:50px;height:50px';
+    d.textContent = 'X';
+    arena.appendChild(d);
+
+    // Try creating effect targeting pseudo-element
+    var effect = new KeyframeEffect(d, [
+      { opacity: 1 }, { opacity: 0 }
+    ], { duration: 200, pseudoElement: '::before' });
+    p('T8: pseudo effect created');
+    var anim = new Animation(effect, document.timeline);
+    anim.play();
+    p('T8: pseudo anim state=' + anim.playState);
+
+    setTimeout(function() {
+      arena.removeChild(d);
+      p('T8: removed, anim state=' + anim.playState);
+      try {
+        anim.play();
+        p('T8: replay pseudo on removed: state=' + anim.playState);
+      } catch(e) { p('T8: replay err: ' + e.message.substring(0,40)); }
+    }, 100);
+  } catch(e) { p('T8: err: ' + e.message.substring(0,50)); }
+})();
+
+setTimeout(function() { p('=== ALL DONE ==='); }, 2000);
+</script></body></html>
