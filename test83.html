@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html><head><title>v83 CSS UAF</title>
+<style>
+body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}
+#arena{position:absolute;left:-9999px;top:0;width:200px;height:200px;overflow:hidden}
+@keyframes slide { from { transform: translateX(0); } to { transform: translateX(100px); } }
+@keyframes fade { from { opacity: 1; } to { opacity: 0; } }
+@keyframes grow { from { width: 10px; } to { width: 200px; } }
+.anim1 { animation: slide 2s linear infinite; }
+.anim2 { animation: fade 2s linear infinite; }
+.trans1 { transition: all 2s linear; }
+</style>
+</head><body>
+<div id="arena"></div>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v83 CSS animation/transition UAF');
+var arena = document.getElementById('arena');
+
+// Test 1: Remove animated element during animation callback
+p('=== T1: remove during animation ===');
+try {
+  var d1 = document.createElement('div');
+  d1.className = 'anim1';
+  d1.style.width = '50px'; d1.style.height = '50px'; d1.style.background = 'red';
+  d1.textContent = 'animated';
+  arena.appendChild(d1);
+  d1.addEventListener('animationstart', function(e) {
+    p('anim started: ' + e.animationName);
+    d1.parentNode.removeChild(d1);
+    p('removed during animationstart');
+  });
+  setTimeout(function() {
+    p('T1 after 200ms: d1.parentNode=' + d1.parentNode);
+  }, 200);
+} catch(e) { p('t1 err: ' + e.message); }
+
+// Test 2: Change animation while transitioning
+p('=== T2: animation swap ===');
+try {
+  var d2 = document.createElement('div');
+  d2.className = 'anim1';
+  d2.style.cssText = 'width:50px;height:50px;background:blue';
+  arena.appendChild(d2);
+  setTimeout(function() {
+    d2.className = 'anim2';
+    d2.style.animation = 'grow 0.1s linear';
+    setTimeout(function() {
+      d2.className = '';
+      d2.style.animation = 'none';
+      arena.removeChild(d2);
+      p('T2: swapped and removed');
+    }, 50);
+  }, 50);
+} catch(e) { p('t2 err: ' + e.message); }
+
+// Test 3: Transition + reparent
+p('=== T3: transition reparent ===');
+try {
+  var parent3a = document.createElement('div');
+  var parent3b = document.createElement('div');
+  arena.appendChild(parent3a);
+  arena.appendChild(parent3b);
+  var d3 = document.createElement('div');
+  d3.className = 'trans1';
+  d3.style.cssText = 'width:50px;height:50px;background:green;opacity:1';
+  parent3a.appendChild(d3);
+  void d3.offsetWidth;
+  d3.style.opacity = '0';
+  d3.style.width = '200px';
+  setTimeout(function() {
+    parent3b.appendChild(d3);
+    p('T3: reparented during transition');
+    setTimeout(function() {
+      d3.style.opacity = '1';
+      arena.removeChild(parent3a);
+      arena.removeChild(parent3b);
+      p('T3: cleanup done');
+    }, 100);
+  }, 50);
+} catch(e) { p('t3 err: ' + e.message); }
+
+// Test 4: getComputedStyle on removed animated element
+p('=== T4: computed style removed ===');
+try {
+  var d4 = document.createElement('div');
+  d4.className = 'anim1';
+  d4.style.cssText = 'width:50px;height:50px;background:yellow';
+  arena.appendChild(d4);
+  setTimeout(function() {
+    arena.removeChild(d4);
+    try {
+      var cs = getComputedStyle(d4);
+      p('T4: transform after remove=' + cs.transform);
+      p('T4: animation=' + cs.animationName);
+    } catch(e) { p('T4: computedStyle err: ' + e.message.substring(0,60)); }
+  }, 100);
+} catch(e) { p('t4 err: ' + e.message); }
+
+// Test 5: Style recalc during DOM mutation observer
+p('=== T5: style recalc in MO ===');
+try {
+  var d5 = document.createElement('div');
+  d5.style.cssText = 'width:50px;height:50px;background:purple';
+  arena.appendChild(d5);
+  var mo5 = new MutationObserver(function(muts) {
+    if (d5.parentNode) {
+      void d5.offsetWidth;
+      d5.style.width = (parseInt(getComputedStyle(d5).width) + 10) + 'px';
+    }
+  });
+  mo5.observe(d5, { attributes: true });
+  d5.setAttribute('data-x', '1');
+  d5.setAttribute('data-x', '2');
+  d5.setAttribute('data-x', '3');
+  setTimeout(function() {
+    mo5.disconnect();
+    p('T5: final width=' + getComputedStyle(d5).width);
+  }, 100);
+} catch(e) { p('t5 err: ' + e.message); }
+
+// Test 6: CSS custom property + animation + removal
+p('=== T6: custom property ===');
+try {
+  var style6 = document.createElement('style');
+  style6.textContent = '@keyframes custprop { from { --x: 0; } to { --x: 100; } } .custprop { animation: custprop 1s linear; }';
+  document.head.appendChild(style6);
+  var d6 = document.createElement('div');
+  d6.className = 'custprop';
+  d6.style.cssText = 'width:50px;height:50px';
+  arena.appendChild(d6);
+  setTimeout(function() {
+    var val = getComputedStyle(d6).getPropertyValue('--x');
+    p('T6: --x=' + val);
+    arena.removeChild(d6);
+    document.head.removeChild(style6);
+    p('T6: removed');
+  }, 50);
+} catch(e) { p('t6 err: ' + e.message); }
+
+// Test 7: adoptNode during transition
+p('=== T7: adoptNode transition ===');
+try {
+  var doc7 = document.implementation.createHTMLDocument('');
+  var d7 = document.createElement('div');
+  d7.className = 'trans1';
+  d7.style.cssText = 'width:50px;height:50px;background:cyan;opacity:1';
+  arena.appendChild(d7);
+  void d7.offsetWidth;
+  d7.style.opacity = '0';
+  setTimeout(function() {
+    var adopted = doc7.adoptNode(d7);
+    p('T7: adopted during transition, parent=' + adopted.parentNode);
+    try {
+      var cs7 = getComputedStyle(adopted);
+      p('T7: computedStyle=' + cs7.opacity);
+    } catch(e) { p('T7: cs err: ' + e.message.substring(0,60)); }
+  }, 50);
+} catch(e) { p('t7 err: ' + e.message); }
+
+// Test 8: Pseudo-element animation + removal
+p('=== T8: pseudo anim ===');
+try {
+  var style8 = document.createElement('style');
+  style8.textContent = '.pseudo8::before { content: "X"; animation: fade 1s linear infinite; } .pseudo8::after { content: "Y"; animation: slide 1s linear infinite; }';
+  document.head.appendChild(style8);
+  var d8 = document.createElement('div');
+  d8.className = 'pseudo8';
+  d8.style.cssText = 'width:50px;height:50px';
+  arena.appendChild(d8);
+  setTimeout(function() {
+    d8.className = '';
+    void d8.offsetWidth;
+    arena.removeChild(d8);
+    document.head.removeChild(style8);
+    p('T8: pseudo removed');
+  }, 100);
+} catch(e) { p('t8 err: ' + e.message); }
+
+// Test 9: table layout recalc during column removal
+p('=== T9: table layout ===');
+try {
+  var t9 = document.createElement('table');
+  t9.style.cssText = 'width:200px;table-layout:fixed';
+  for (var r = 0; r < 5; r++) {
+    var tr = document.createElement('tr');
+    for (var c = 0; c < 5; c++) {
+      var td = document.createElement('td');
+      td.textContent = r + ',' + c;
+      td.style.transition = 'all 1s';
+      tr.appendChild(td);
+    }
+    t9.appendChild(tr);
+  }
+  arena.appendChild(t9);
+  void t9.offsetWidth;
+  var rows = t9.querySelectorAll('tr');
+  for (var r = 0; r < rows.length; r++) {
+    if (rows[r].cells.length > 2) {
+      rows[r].deleteCell(2);
+    }
+  }
+  void t9.offsetWidth;
+  t9.style.width = '100px';
+  setTimeout(function() {
+    arena.removeChild(t9);
+    p('T9: table layout stress done');
+  }, 100);
+} catch(e) { p('t9 err: ' + e.message); }
+
+// Test 10: Stacked animations with rAF removal
+p('=== T10: rAF stack ===');
+try {
+  var elements10 = [];
+  for (var i = 0; i < 20; i++) {
+    var d = document.createElement('div');
+    d.className = 'anim' + ((i % 2) + 1);
+    d.style.cssText = 'width:10px;height:10px;background:white;display:inline-block';
+    arena.appendChild(d);
+    elements10.push(d);
+  }
+  var frame = 0;
+  function raf10() {
+    frame++;
+    if (frame < 5) {
+      for (var i = elements10.length - 1; i >= 0; i -= 2) {
+        if (elements10[i].parentNode) {
+          elements10[i].parentNode.removeChild(elements10[i]);
+          elements10.splice(i, 1);
+        }
+      }
+      requestAnimationFrame(raf10);
+    } else {
+      for (var i = 0; i < elements10.length; i++) {
+        if (elements10[i].parentNode) {
+          elements10[i].parentNode.removeChild(elements10[i]);
+        }
+      }
+      p('T10: rAF removal done, frames=' + frame);
+    }
+  }
+  requestAnimationFrame(raf10);
+} catch(e) { p('t10 err: ' + e.message); }
+
+setTimeout(function() { p('=== ALL DONE ==='); }, 1500);
+</script></body></html>
