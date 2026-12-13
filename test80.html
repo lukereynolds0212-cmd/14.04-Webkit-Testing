@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html><head><title>v80 GC+Proto</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}</style>
+</head><body><script>
+var log = '';
+function p(s) { log += s + '\n'; document.body.textContent = log; }
+p('BUILD:v80');
+
+// Test 1: Array constructor getter TOCTOU during slice
+p('=== T1: Array.constructor TOCTOU ===');
+try {
+  var arr1 = [1,2,3,4,5,6,7,8,9,10];
+  var triggered1 = false;
+  Object.defineProperty(arr1, 'constructor', {
+    get: function() {
+      if (!triggered1) {
+        triggered1 = true;
+        arr1.length = 0;
+      }
+      return Array;
+    }
+  });
+  try {
+    var sliced1 = arr1.slice();
+    p('slice after truncate: len=' + sliced1.length + ' [0]=' + sliced1[0]);
+  } catch(e) { p('slice err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t1 err: ' + e.message); }
+
+// Test 2: Array constructor getter with splice
+p('=== T2: splice TOCTOU ===');
+try {
+  var arr2 = [1,2,3,4,5,6,7,8,9,10];
+  var triggered2 = false;
+  Object.defineProperty(arr2, 'constructor', {
+    get: function() {
+      if (!triggered2) {
+        triggered2 = true;
+        arr2.length = 2;
+      }
+      return Array;
+    }
+  });
+  try {
+    var spliced = arr2.splice(0, 5);
+    p('splice: removed=' + spliced.length + ' remaining=' + arr2.length);
+    p('spliced[0]=' + spliced[0] + ' spliced[4]=' + spliced[4]);
+  } catch(e) { p('splice err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t2 err: ' + e.message); }
+
+// Test 3: JSON.parse reviver modifies parent object
+p('=== T3: JSON reviver ===');
+try {
+  var json3 = '{"a":1,"b":2,"c":3,"d":4,"e":5}';
+  var reviveCount = 0;
+  var result3 = JSON.parse(json3, function(key, value) {
+    reviveCount++;
+    if (key === 'c') {
+      delete this.d;
+      delete this.e;
+      this.f = 999;
+    }
+    return value;
+  });
+  p('reviver: count=' + reviveCount + ' keys=' + Object.keys(result3).join(','));
+  p('d=' + result3.d + ' e=' + result3.e + ' f=' + result3.f);
+} catch(e) { p('t3 err: ' + e.message); }
+
+// Test 4: WeakRef + allocation pressure
+p('=== T4: WeakRef ===');
+try {
+  if (typeof WeakRef === 'undefined') { p('no WeakRef'); }
+  else {
+    var target4 = { data: new ArrayBuffer(1024) };
+    var wr = new WeakRef(target4);
+    p('wr.deref() exists: ' + (wr.deref() !== undefined));
+    target4 = null;
+    var collected = false;
+    for (var i = 0; i < 100; i++) {
+      var tmp = new ArrayBuffer(4096);
+    }
+    p('after alloc pressure: deref=' + (wr.deref() !== undefined));
+  }
+} catch(e) { p('t4 err: ' + e.message); }
+
+// Test 5: FinalizationRegistry timing
+p('=== T5: FinalizationRegistry ===');
+try {
+  if (typeof FinalizationRegistry === 'undefined') { p('no FR'); }
+  else {
+    var fr_called = false;
+    var fr_value = null;
+    var fr = new FinalizationRegistry(function(value) {
+      fr_called = true;
+      fr_value = value;
+    });
+    var obj5 = { tag: 'disposable' };
+    fr.register(obj5, 'my-token');
+    obj5 = null;
+    for (var i = 0; i < 200; i++) { var t = new ArrayBuffer(4096); }
+    p('FR sync check: called=' + fr_called);
+    setTimeout(function() {
+      p('FR async check: called=' + fr_called + ' value=' + fr_value);
+    }, 500);
+  }
+} catch(e) { p('t5 err: ' + e.message); }
+
+// Test 6: Proxy as Array prototype during sort
+p('=== T6: Proxy Array sort ===');
+try {
+  var arr6 = [5,3,1,4,2];
+  var accessLog = [];
+  var handler = {
+    get: function(target, prop) {
+      if (prop === 'length') return target.length;
+      if (typeof prop === 'string' && !isNaN(prop)) {
+        accessLog.push('get:' + prop);
+        if (accessLog.length === 5) {
+          target.length = 2;
+        }
+      }
+      return target[prop];
+    },
+    set: function(target, prop, value) {
+      accessLog.push('set:' + prop + '=' + value);
+      target[prop] = value;
+      return true;
+    }
+  };
+  var proxy6 = new Proxy(arr6, handler);
+  try {
+    Array.prototype.sort.call(proxy6);
+    p('proxy sort: arr=' + arr6.join(',') + ' len=' + arr6.length);
+    p('accesses: ' + accessLog.length);
+  } catch(e) { p('sort err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t6 err: ' + e.message); }
+
+// Test 7: toString/valueOf chain during comparison
+p('=== T7: valueOf chain ===');
+try {
+  var ab7 = new ArrayBuffer(100);
+  var u7 = new Uint8Array(ab7);
+  for (var i = 0; i < 100; i++) u7[i] = i;
+  var evil7 = {
+    valueOf: function() {
+      try { structuredClone(u7, { transfer: [ab7] }); } catch(e) {}
+      return 50;
+    }
+  };
+  try {
+    var idx = u7.indexOf(evil7);
+    p('indexOf with detach valueOf: idx=' + idx);
+    p('u7[0]=' + u7[0] + ' u7.length=' + u7.length);
+  } catch(e) { p('indexOf err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t7 err: ' + e.message); }
+
+// Test 8: Proxy iterator during Array.from
+p('=== T8: Proxy iterator ===');
+try {
+  var ab8 = new ArrayBuffer(100);
+  var u8 = new Uint8Array(ab8);
+  for (var i = 0; i < 100; i++) u8[i] = i;
+  var iterCount = 0;
+  var iterable = {};
+  iterable[Symbol.iterator] = function() {
+    return {
+      next: function() {
+        if (iterCount === 50) {
+          try { structuredClone(u8, { transfer: [ab8] }); } catch(e) {}
+        }
+        if (iterCount < 100) {
+          return { value: u8[iterCount++], done: false };
+        }
+        return { done: true };
+      }
+    };
+  };
+  try {
+    var result8 = Array.from(iterable);
+    p('Array.from: len=' + result8.length);
+    p('[0]=' + result8[0] + ' [49]=' + result8[49] + ' [50]=' + result8[50] + ' [99]=' + result8[99]);
+  } catch(e) { p('from err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t8 err: ' + e.message); }
+
+// Test 9: Promise.all with thenable that modifies other promises
+p('=== T9: Promise thenable ===');
+try {
+  var promises = [];
+  var evil9 = {
+    then: function(resolve) {
+      promises[1] = Promise.resolve('REPLACED');
+      resolve('evil');
+    }
+  };
+  promises = [evil9, Promise.resolve('original'), Promise.resolve('third')];
+  Promise.all(promises).then(function(results) {
+    p('Promise.all: ' + results.join(','));
+  }).catch(function(e) { p('Promise err: ' + e.message.substring(0,60)); });
+} catch(e) { p('t9 err: ' + e.message); }
+
+// Test 10: RegExp lookbehind + replace with side effects
+p('=== T10: RegExp engine ===');
+try {
+  var str10 = 'A'.repeat(100);
+  var matchPositions = [];
+  try {
+    var re10 = new RegExp('(?<=A{10})A', 'g');
+    str10.replace(re10, function(m, offset) {
+      matchPositions.push(offset);
+      return 'B';
+    });
+    p('lookbehind: matches=' + matchPositions.length);
+  } catch(e) {
+    p('no lookbehind: ' + e.message.substring(0,40));
+    var re10b = /(A)\1{9}/g;
+    var matches10 = 0;
+    str10.replace(re10b, function() { matches10++; return 'X'; });
+    p('backrefs: matches=' + matches10);
+  }
+  try {
+    var re_evil = new RegExp('(a+)+$');
+    var t0 = performance.now();
+    re_evil.test('a'.repeat(25) + 'b');
+    var t1 = performance.now();
+    p('ReDoS test: ' + (t1-t0).toFixed(1) + 'ms');
+  } catch(e) { p('redos err: ' + e.message.substring(0,40)); }
+} catch(e) { p('t10 err: ' + e.message); }
+
+p('=== sync DONE ===');
+</script></body></html>
