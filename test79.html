@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html><head><title>v79 DOM2</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}
+#arena{position:absolute;left:-9999px;top:0;width:1px;height:1px;overflow:hidden}</style>
+</head><body>
+<div id="arena"></div>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v79 DOM attacks round 2');
+
+var arena = document.getElementById('arena');
+
+// Test 1: Range.insertNode with CE that modifies the same range
+p('=== T1: Range.insertNode + CE ===');
+try {
+  customElements.define('x-rangemod', class extends HTMLElement {
+    connectedCallback() {
+      try {
+        var parent = this.parentNode;
+        if (parent && parent.childNodes.length > 2) {
+          var r = document.createRange();
+          r.selectNodeContents(parent);
+          r.deleteContents();
+        }
+      } catch(e) {}
+    }
+  });
+  var div1 = document.createElement('div');
+  div1.innerHTML = '<span>A</span><span>B</span><span>C</span>';
+  arena.appendChild(div1);
+  var r1 = document.createRange();
+  r1.setStart(div1, 1);
+  r1.setEnd(div1, 2);
+  var ce1 = document.createElement('x-rangemod');
+  ce1.textContent = 'INSERTED';
+  try {
+    r1.insertNode(ce1);
+    p('insertNode OK: children=' + div1.childNodes.length + ' html=' + div1.innerHTML.substring(0,60));
+  } catch(e) { p('insertNode err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t1 err: ' + e.message); }
+
+// Test 2: MutationObserver across shadow DOM boundary
+p('=== T2: MO shadow ===');
+try {
+  var host2 = document.createElement('div');
+  arena.appendChild(host2);
+  var shadow2 = host2.attachShadow({ mode: 'open' });
+  shadow2.innerHTML = '<div id="inner2"><span>X</span></div>';
+  var inner2 = shadow2.getElementById('inner2');
+  var mo2_count = 0;
+  var mo2 = new MutationObserver(function(muts) {
+    mo2_count++;
+  });
+  mo2.observe(shadow2, { childList: true, subtree: true });
+  inner2.innerHTML = '<b>changed</b>';
+  shadow2.innerHTML = '';
+  shadow2.innerHTML = '<p>new</p>';
+  setTimeout(function() {
+    p('MO shadow: fired=' + mo2_count);
+    mo2.disconnect();
+  }, 100);
+} catch(e) { p('t2 err: ' + e.message); }
+
+// Test 3: Canvas putImageData edge cases
+p('=== T3: Canvas putImageData ===');
+try {
+  var c3 = document.createElement('canvas');
+  c3.width = 10; c3.height = 10;
+  var ctx3 = c3.getContext('2d');
+  var id3 = ctx3.createImageData(100, 100);
+  for (var i = 0; i < id3.data.length; i++) id3.data[i] = 0xFF;
+  try {
+    ctx3.putImageData(id3, -50, -50);
+    p('putImageData(-50,-50,100x100 on 10x10): OK');
+    var check = ctx3.getImageData(0, 0, 10, 10);
+    p('pixel[0]=' + check.data[0] + ',' + check.data[1] + ',' + check.data[2] + ',' + check.data[3]);
+  } catch(e) { p('putImageData err: ' + e.message.substring(0,60)); }
+  try {
+    ctx3.putImageData(id3, 5, 5, -20, -20, 200, 200);
+    p('putImageData dirty rect OOB: OK');
+  } catch(e) { p('dirty err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t3 err: ' + e.message); }
+
+// Test 4: Range.surroundContents across different depths
+p('=== T4: Range.surroundContents ===');
+try {
+  var div4 = document.createElement('div');
+  div4.innerHTML = '<p>hello <b>bold</b> world</p><p>second</p>';
+  arena.appendChild(div4);
+  var r4 = document.createRange();
+  r4.setStart(div4.firstChild.firstChild, 2);
+  r4.setEnd(div4.lastChild.firstChild, 3);
+  try {
+    var wrapper = document.createElement('span');
+    r4.surroundContents(wrapper);
+    p('surroundContents: ' + div4.innerHTML.substring(0,80));
+  } catch(e) { p('surround err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t4 err: ' + e.message); }
+
+// Test 5: DocumentFragment double-insertion
+p('=== T5: DocFrag ===');
+try {
+  var frag5 = document.createDocumentFragment();
+  for (var i = 0; i < 5; i++) {
+    var s = document.createElement('span');
+    s.textContent = 'F' + i;
+    frag5.appendChild(s);
+  }
+  var div5a = document.createElement('div');
+  var div5b = document.createElement('div');
+  arena.appendChild(div5a);
+  arena.appendChild(div5b);
+  div5a.appendChild(frag5);
+  p('div5a after frag: ' + div5a.childNodes.length);
+  p('frag after insert: ' + frag5.childNodes.length);
+  div5b.appendChild(frag5);
+  p('div5b after empty frag: ' + div5b.childNodes.length);
+} catch(e) { p('t5 err: ' + e.message); }
+
+// Test 6: CSS calc overflow in layout
+p('=== T6: CSS calc ===');
+try {
+  var div6 = document.createElement('div');
+  div6.style.cssText = 'width: calc(999999999px * 999999999); height: 1px; overflow: hidden;';
+  arena.appendChild(div6);
+  var cs6 = getComputedStyle(div6);
+  p('calc overflow: width=' + cs6.width);
+  div6.style.width = 'calc(1px - 999999999999px)';
+  p('calc underflow: width=' + getComputedStyle(div6).width);
+  div6.style.width = 'calc(1px / 0)';
+  p('calc div0: width=' + getComputedStyle(div6).width);
+} catch(e) { p('t6 err: ' + e.message); }
+
+// Test 7: SVG filter recursive reference
+p('=== T7: SVG filter ===');
+try {
+  var svgNS = 'http://www.w3.org/2000/svg';
+  var svg7 = document.createElementNS(svgNS, 'svg');
+  svg7.setAttribute('width', '10');
+  svg7.setAttribute('height', '10');
+  var defs = document.createElementNS(svgNS, 'defs');
+  var f1 = document.createElementNS(svgNS, 'filter');
+  f1.setAttribute('id', 'f1');
+  var fe1 = document.createElementNS(svgNS, 'feImage');
+  fe1.setAttribute('href', '#r1');
+  f1.appendChild(fe1);
+  defs.appendChild(f1);
+  svg7.appendChild(defs);
+  var rect = document.createElementNS(svgNS, 'rect');
+  rect.setAttribute('id', 'r1');
+  rect.setAttribute('width', '10');
+  rect.setAttribute('height', '10');
+  rect.setAttribute('fill', 'red');
+  rect.setAttribute('filter', 'url(#f1)');
+  svg7.appendChild(rect);
+  arena.appendChild(svg7);
+  p('SVG recursive filter: added');
+  svg7.getBBox();
+  p('getBBox survived');
+} catch(e) { p('t7 err: ' + e.message.substring(0,60)); }
+
+// Test 8: Deeply nested CSS selectors + style recalc
+p('=== T8: CSS selector ===');
+try {
+  var div8 = document.createElement('div');
+  arena.appendChild(div8);
+  var current = div8;
+  for (var i = 0; i < 50; i++) {
+    var child = document.createElement('div');
+    child.className = 'level' + i;
+    current.appendChild(child);
+    current = child;
+  }
+  current.id = 'deep-target';
+  var style8 = document.createElement('style');
+  var sel = '';
+  for (var i = 0; i < 50; i++) sel += '.level' + i + ' ';
+  sel += '#deep-target { color: red !important; }';
+  style8.textContent = sel;
+  document.head.appendChild(style8);
+  p('deep selector: color=' + getComputedStyle(current).color);
+  document.head.removeChild(style8);
+} catch(e) { p('t8 err: ' + e.message.substring(0,60)); }
+
+// Test 9: WebSocket binary frame with crafted data
+p('=== T9: WebSocket ===');
+try {
+  if (typeof WebSocket === 'undefined') { p('no WebSocket'); }
+  else {
+    p('WebSocket available');
+    try {
+      var ws = new WebSocket('ws://localhost:1');
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = function() { p('ws connected?!'); };
+      ws.onerror = function() { p('ws error (expected)'); };
+      ws.onclose = function(e) { p('ws close: code=' + e.code + ' reason=' + e.reason); };
+      setTimeout(function() { try { ws.close(); } catch(e) {} }, 1000);
+    } catch(e) { p('ws err: ' + e.message.substring(0,60)); }
+  }
+} catch(e) { p('t9 err: ' + e.message); }
+
+// Test 10: RegExp with complex backreferences + replace callback
+p('=== T10: RegExp ===');
+try {
+  var ab10 = new ArrayBuffer(100);
+  var u10 = new Uint8Array(ab10);
+  for (var i = 0; i < 100; i++) u10[i] = i;
+  var str = 'x'.repeat(100);
+  var callCount = 0;
+  var re = /x/g;
+  re[Symbol.replace] = function(str, rep) {
+    callCount++;
+    return String.prototype.replace.call(str, /x/g, function(match, offset) {
+      if (offset === 50) {
+        try {
+          structuredClone(u10, { transfer: [ab10] });
+        } catch(e) {}
+      }
+      return String(u10[offset]);
+    });
+  };
+  try {
+    var result = str.replace(re, 'Y');
+    p('replace: len=' + result.length + ' callCount=' + callCount);
+    p('u10[0]=' + u10[0] + ' u10[99]=' + u10[99] + ' after detach');
+  } catch(e) { p('replace err: ' + e.message.substring(0,60)); }
+} catch(e) { p('t10 err: ' + e.message); }
+
+p('=== sync DONE ===');
+</script></body></html>
