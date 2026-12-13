@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html><head><title>v84 new APIs</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}
+#arena{position:absolute;left:-9999px;top:0;width:200px;height:200px;overflow:hidden}</style>
+</head><body>
+<div id="arena"></div>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v84 API surface probe');
+var arena = document.getElementById('arena');
+
+// Feature detection — what newer APIs does PS4 14.04 have?
+p('=== Feature Detection ===');
+var features = {
+  'element.animate': typeof document.createElement('div').animate,
+  'Animation': typeof Animation,
+  'KeyframeEffect': typeof KeyframeEffect,
+  'CSS.supports': typeof CSS !== 'undefined' && typeof CSS.supports,
+  'CSS.registerProperty': typeof CSS !== 'undefined' && typeof CSS.registerProperty,
+  'CSS :has()': (function() { try { document.querySelector(':has(div)'); return true; } catch(e) { return false; } })(),
+  'CSS container queries': (function() { try { var s = document.createElement('style'); s.textContent = '@container (min-width:0){div{}}'; document.head.appendChild(s); var ok = s.sheet.cssRules.length > 0; document.head.removeChild(s); return ok; } catch(e) { return false; } })(),
+  'CSS @layer': (function() { try { var s = document.createElement('style'); s.textContent = '@layer base { div {} }'; document.head.appendChild(s); var ok = s.sheet.cssRules.length > 0; document.head.removeChild(s); return ok; } catch(e) { return false; } })(),
+  'CSS grid': (function() { var d = document.createElement('div'); d.style.display = 'grid'; return d.style.display === 'grid'; })(),
+  'CSS subgrid': (function() { var d = document.createElement('div'); d.style.gridTemplateColumns = 'subgrid'; return d.style.gridTemplateColumns === 'subgrid'; })(),
+  'dialog element': typeof HTMLDialogElement,
+  'Popover API': typeof document.createElement('div').popover,
+  'structuredClone': typeof structuredClone,
+  'queueMicrotask': typeof queueMicrotask,
+  'AbortController': typeof AbortController,
+  'URL': typeof URL,
+  'URLSearchParams': typeof URLSearchParams,
+  'Blob': typeof Blob,
+  'File': typeof File,
+  'FileReader': typeof FileReader,
+  'FormData': typeof FormData,
+  'Headers': typeof Headers,
+  'fetch': typeof fetch,
+  'ReadableStream': typeof ReadableStream,
+  'WritableStream': typeof WritableStream,
+  'TransformStream': typeof TransformStream,
+  'TextDecoder': typeof TextDecoder,
+  'TextEncoder': typeof TextEncoder,
+  'Intl.Segmenter': typeof Intl !== 'undefined' && typeof Intl.Segmenter,
+  'Intl.ListFormat': typeof Intl !== 'undefined' && typeof Intl.ListFormat,
+  'Intl.RelativeTimeFormat': typeof Intl !== 'undefined' && typeof Intl.RelativeTimeFormat,
+  'globalThis': typeof globalThis,
+  'at()': typeof [].at,
+  'structuredClone': typeof structuredClone,
+  'navigator.locks': typeof navigator !== 'undefined' && typeof navigator.locks,
+  'BroadcastChannel': typeof BroadcastChannel,
+  'CompressionStream': typeof CompressionStream,
+  'indexedDB': typeof indexedDB,
+};
+for (var k in features) {
+  if (features[k] !== 'undefined' && features[k] !== false) {
+    p('  YES: ' + k + ' = ' + features[k]);
+  }
+}
+p('--- missing ---');
+for (var k in features) {
+  if (features[k] === 'undefined' || features[k] === false) {
+    p('  NO:  ' + k);
+  }
+}
+
+// Test 1: Web Animations API (if available)
+p('=== T1: Web Animations ===');
+try {
+  var d1 = document.createElement('div');
+  d1.style.cssText = 'width:50px;height:50px;background:red';
+  arena.appendChild(d1);
+  if (typeof d1.animate === 'function') {
+    var anim = d1.animate([
+      { transform: 'translateX(0)' },
+      { transform: 'translateX(100px)' }
+    ], { duration: 1000, iterations: Infinity });
+    p('animate() OK: state=' + anim.playState);
+    p('Animation props: ' + Object.getOwnPropertyNames(anim).join(','));
+    p('currentTime=' + anim.currentTime);
+    // Cancel and remove during animation
+    setTimeout(function() {
+      anim.cancel();
+      arena.removeChild(d1);
+      p('T1: cancelled and removed');
+    }, 50);
+    // Try to modify keyframes
+    try {
+      if (typeof KeyframeEffect === 'function') {
+        var effect = anim.effect;
+        p('effect type: ' + effect.constructor.name);
+        try {
+          var kf = effect.getKeyframes();
+          p('keyframes: ' + JSON.stringify(kf).substring(0,80));
+        } catch(e) { p('getKeyframes err: ' + e.message.substring(0,40)); }
+      }
+    } catch(e) { p('effect err: ' + e.message.substring(0,40)); }
+  } else {
+    p('NO element.animate');
+  }
+} catch(e) { p('t1 err: ' + e.message); }
+
+// Test 2: element.animate — finish event + removal
+p('=== T2: animate finish ===');
+try {
+  var d2 = document.createElement('div');
+  d2.style.cssText = 'width:50px;height:50px;background:blue';
+  arena.appendChild(d2);
+  if (typeof d2.animate === 'function') {
+    var anim2 = d2.animate([
+      { opacity: 1 }, { opacity: 0 }
+    ], { duration: 100, fill: 'forwards' });
+    anim2.onfinish = function() {
+      p('anim2 finished');
+      arena.removeChild(d2);
+      try {
+        anim2.play();
+        p('replayed after remove: state=' + anim2.playState);
+      } catch(e) { p('replay err: ' + e.message.substring(0,40)); }
+    };
+  }
+} catch(e) { p('t2 err: ' + e.message); }
+
+// Test 3: element.getAnimations + cancel during iteration
+p('=== T3: getAnimations ===');
+try {
+  var d3 = document.createElement('div');
+  d3.style.cssText = 'width:50px;height:50px;background:green';
+  arena.appendChild(d3);
+  if (typeof d3.animate === 'function') {
+    for (var i = 0; i < 5; i++) {
+      d3.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 2000, iterations: Infinity });
+    }
+    if (typeof d3.getAnimations === 'function') {
+      var anims = d3.getAnimations();
+      p('getAnimations: ' + anims.length);
+      for (var i = 0; i < anims.length; i++) {
+        anims[i].cancel();
+      }
+      p('all cancelled, getAnimations: ' + d3.getAnimations().length);
+    }
+    arena.removeChild(d3);
+  }
+} catch(e) { p('t3 err: ' + e.message); }
+
+// Test 4: Streams API (if available)
+p('=== T4: Streams ===');
+try {
+  if (typeof ReadableStream !== 'undefined') {
+    var pullCount = 0;
+    var rs = new ReadableStream({
+      pull: function(controller) {
+        pullCount++;
+        if (pullCount > 5) { controller.close(); return; }
+        controller.enqueue('chunk' + pullCount);
+      }
+    });
+    var reader = rs.getReader();
+    var chunks = [];
+    function readChunk() {
+      reader.read().then(function(result) {
+        if (result.done) {
+          p('stream: ' + chunks.join(','));
+          return;
+        }
+        chunks.push(result.value);
+        readChunk();
+      });
+    }
+    readChunk();
+  } else { p('no ReadableStream'); }
+} catch(e) { p('t4 err: ' + e.message); }
+
+// Test 5: Blob + URL.createObjectURL
+p('=== T5: Blob/URL ===');
+try {
+  if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    var blob = new Blob(['<h1>test</h1>'], { type: 'text/html' });
+    var url = URL.createObjectURL(blob);
+    p('blob URL: ' + url.substring(0, 30));
+    URL.revokeObjectURL(url);
+    p('revoked, url still: ' + url.substring(0, 30));
+    // Can we create many and revoke out of order?
+    var urls = [];
+    for (var i = 0; i < 20; i++) {
+      urls.push(URL.createObjectURL(new Blob(['data' + i])));
+    }
+    for (var i = urls.length - 1; i >= 0; i -= 2) {
+      URL.revokeObjectURL(urls[i]);
+    }
+    p('created 20 blob URLs, revoked odd indices');
+    for (var i = 0; i < urls.length; i += 2) {
+      URL.revokeObjectURL(urls[i]);
+    }
+    p('revoked rest');
+  } else { p('no Blob/URL.createObjectURL'); }
+} catch(e) { p('t5 err: ' + e.message); }
+
+// Test 6: fetch API (if available)
+p('=== T6: fetch ===');
+try {
+  if (typeof fetch === 'function') {
+    p('fetch available');
+    try {
+      var ab6 = new ArrayBuffer(100);
+      var u6 = new Uint8Array(ab6);
+      for (var i = 0; i < 100; i++) u6[i] = i;
+      var response = new Response(ab6);
+      response.arrayBuffer().then(function(buf) {
+        p('Response AB: byteLength=' + buf.byteLength);
+      });
+    } catch(e) { p('Response err: ' + e.message.substring(0,40)); }
+  } else { p('no fetch'); }
+} catch(e) { p('t6 err: ' + e.message); }
+
+// Test 7: IndexedDB (if available)
+p('=== T7: IndexedDB ===');
+try {
+  if (typeof indexedDB !== 'undefined') {
+    p('indexedDB available');
+    var req = indexedDB.open('test_db', 1);
+    req.onupgradeneeded = function(e) {
+      var db = e.target.result;
+      db.createObjectStore('store', { keyPath: 'id' });
+      p('IDB: created store');
+    };
+    req.onsuccess = function(e) {
+      var db = e.target.result;
+      p('IDB: opened, stores=' + db.objectStoreNames.length);
+      db.close();
+      indexedDB.deleteDatabase('test_db');
+    };
+    req.onerror = function(e) { p('IDB err: ' + e.target.error); };
+  } else { p('no indexedDB'); }
+} catch(e) { p('t7 err: ' + e.message); }
+
+// Test 8: CSS grid layout (if available)
+p('=== T8: CSS grid ===');
+try {
+  var g = document.createElement('div');
+  g.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);width:200px';
+  for (var i = 0; i < 9; i++) {
+    var c = document.createElement('div');
+    c.textContent = 'G' + i;
+    c.style.cssText = 'background:#333;padding:2px';
+    g.appendChild(c);
+  }
+  arena.appendChild(g);
+  void g.offsetWidth;
+  var cs = getComputedStyle(g);
+  p('grid: display=' + cs.display + ' cols=' + cs.gridTemplateColumns);
+  arena.removeChild(g);
+} catch(e) { p('t8 err: ' + e.message); }
+
+p('=== sync DONE ===');
+setTimeout(function() { p('=== async DONE ==='); }, 1000);
+</script></body></html>
