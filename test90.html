@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html><head><title>v90 iframe+proto</title>
+<style>body{background:#000;color:#0f0;font:12px monospace;white-space:pre-wrap}
+#arena{position:absolute;left:-9999px;top:0;width:200px;height:200px;overflow:hidden}</style>
+</head><body>
+<div id="arena"></div>
+<div id="out"></div>
+<script>
+var log = '';
+function p(s) { log += s + '\n'; document.getElementById('out').textContent = log; }
+p('BUILD:v90 iframe+proto+iterator attacks');
+var arena = document.getElementById('arena');
+
+// T1: iframe — capture references then remove iframe
+p('=== T1: iframe stale refs ===');
+(function() {
+  try {
+    var iframe = document.createElement('iframe');
+    iframe.srcdoc = '<html><body><div id="target">iframe content</div></body></html>';
+    arena.appendChild(iframe);
+
+    iframe.onload = function() {
+      var iwin = iframe.contentWindow;
+      var idoc = iframe.contentDocument;
+      var target = idoc.getElementById('target');
+      p('T1: iframe loaded, target=' + target.textContent);
+      p('T1: iwin.Array === Array: ' + (iwin.Array === Array));
+
+      // Capture references to iframe's objects
+      var iArray = iwin.Array;
+      var iObject = iwin.Object;
+      var iAB = iwin.ArrayBuffer;
+      var iU8 = iwin.Uint8Array;
+      var iDiv = target;
+
+      // Remove iframe — its JS context should be torn down
+      arena.removeChild(iframe);
+      p('T1: iframe removed');
+
+      // Try to use captured constructors
+      try {
+        var arr = new iArray(5);
+        p('T1: new iArray(5) length=' + arr.length);
+        arr.push(42);
+        p('T1: push OK, length=' + arr.length);
+      } catch(e) { p('T1: iArray err: ' + e.message.substring(0,50)); }
+
+      try {
+        var ab = new iAB(32);
+        p('T1: new iAB(32) byteLength=' + ab.byteLength);
+        var u8 = new iU8(ab);
+        p('T1: new iU8 length=' + u8.length);
+        u8[0] = 0x41;
+        p('T1: wrote to iU8, u8[0]=' + u8[0]);
+      } catch(e) { p('T1: iAB/iU8 err: ' + e.message.substring(0,50)); }
+
+      // Try to use captured DOM node
+      try {
+        p('T1: iDiv.textContent=' + iDiv.textContent);
+        p('T1: iDiv.ownerDocument=' + iDiv.ownerDocument);
+        p('T1: iDiv.parentNode=' + iDiv.parentNode);
+        iDiv.textContent = 'modified';
+        p('T1: modified iDiv OK');
+      } catch(e) { p('T1: iDiv err: ' + e.message.substring(0,50)); }
+
+      // Try to create elements in destroyed document
+      try {
+        var newEl = idoc.createElement('div');
+        p('T1: createElement in destroyed doc: ' + newEl.tagName);
+      } catch(e) { p('T1: createElement err: ' + e.message.substring(0,50)); }
+
+      // Try to append to destroyed document
+      try {
+        idoc.body.appendChild(idoc.createElement('span'));
+        p('T1: appendChild to destroyed doc OK');
+      } catch(e) { p('T1: appendChild err: ' + e.message.substring(0,50)); }
+    };
+  } catch(e) { p('T1 err: ' + e.message.substring(0,50)); }
+})();
+
+// T2: iframe — navigate and use old references
+p('=== T2: iframe navigate ===');
+(function() {
+  try {
+    var iframe2 = document.createElement('iframe');
+    iframe2.srcdoc = '<html><body><div id="old">old content</div></body></html>';
+    arena.appendChild(iframe2);
+
+    iframe2.onload = function() {
+      if (iframe2._loaded) return;
+      iframe2._loaded = true;
+
+      var oldDoc = iframe2.contentDocument;
+      var oldDiv = oldDoc.getElementById('old');
+      var oldWin = iframe2.contentWindow;
+      p('T2: first load, oldDiv=' + (oldDiv ? oldDiv.textContent : 'null'));
+
+      // Navigate to new content
+      iframe2.srcdoc = '<html><body><div id="new">new content</div></body></html>';
+
+      setTimeout(function() {
+        // Try old references after navigation
+        try { p('T2: oldDiv.textContent=' + oldDiv.textContent); }
+        catch(e) { p('T2: oldDiv err: ' + e.message.substring(0,50)); }
+
+        try {
+          var newDoc = iframe2.contentDocument;
+          var newDiv = newDoc ? newDoc.getElementById('new') : null;
+          p('T2: newDiv=' + (newDiv ? newDiv.textContent : 'null'));
+          p('T2: oldDoc === newDoc: ' + (oldDoc === newDoc));
+        } catch(e) { p('T2: newDoc err: ' + e.message.substring(0,50)); }
+
+        // Cross-realm object creation
+        try {
+          var crossObj = oldWin.eval('({x:1})');
+          p('T2: cross eval: ' + JSON.stringify(crossObj));
+        } catch(e) { p('T2: cross eval err: ' + e.message.substring(0,50)); }
+
+        arena.removeChild(iframe2);
+        p('T2: done');
+      }, 500);
+    };
+  } catch(e) { p('T2 err: ' + e.message.substring(0,50)); }
+})();
+
+// T3: Object.prototype pollution — affect internal WebKit ops
+p('=== T3: proto pollution ===');
+(function() {
+  // Save originals
+  var origThen = Object.prototype.then;
+  var origToString = Object.prototype.toString;
+
+  // Pollute with 'then' — makes all plain objects thenable
+  var thenCalls = 0;
+  Object.prototype.then = function(resolve) {
+    thenCalls++;
+    if (thenCalls < 5) resolve(this);
+  };
+
+  // This should affect Promise.resolve with plain objects
+  try {
+    var result = null;
+    Promise.resolve({value: 42}).then(function(v) {
+      result = v;
+      p('T3: Promise.resolve with then pollution: ' + JSON.stringify(v).substring(0, 40));
+    });
+  } catch(e) { p('T3: promise err: ' + e.message.substring(0,50)); }
+
+  // Does then pollution affect fetch?
+  try {
+    var blob = new Blob(['test']);
+    var url = URL.createObjectURL(blob);
+    fetch(url).then(function(r) {
+      p('T3: fetch with then pollution: status=' + r.status);
+      URL.revokeObjectURL(url);
+    });
+  } catch(e) { p('T3: fetch err: ' + e.message.substring(0,50)); }
+
+  // Clean up then
+  delete Object.prototype.then;
+  p('T3: then calls=' + thenCalls);
+
+  // Pollute with Symbol.iterator
+  Object.prototype[Symbol.iterator] = function() {
+    var self = this;
+    var keys = Object.keys(self);
+    var i = 0;
+    return { next: function() { return i < keys.length ? { value: self[keys[i++]], done: false } : { done: true }; } };
+  };
+
+  // Does this affect internal operations that iterate?
+  try {
+    var obj = { a: 1, b: 2, c: 3 };
+    var arr = Array.from(obj);
+    p('T3: Array.from polluted obj: ' + arr.join(','));
+  } catch(e) { p('T3: Array.from err: ' + e.message.substring(0,50)); }
+
+  delete Object.prototype[Symbol.iterator];
+
+  // Pollute with valueOf
+  var valueOfCalls = 0;
+  Object.prototype.valueOf = function() {
+    valueOfCalls++;
+    return 0;
+  };
+
+  try {
+    var d = document.createElement('div');
+    d.style.width = {};
+    p('T3: style.width with polluted valueOf: ' + d.style.width);
+  } catch(e) { p('T3: style err: ' + e.message.substring(0,50)); }
+
+  Object.prototype.valueOf = origThen ? origThen.valueOf : function() { return this; };
+  p('T3: valueOf calls=' + valueOfCalls);
+
+  // Pollute constructor
+  Object.prototype.constructor = Array;
+  try {
+    var obj2 = {};
+    p('T3: obj.constructor === Array: ' + (obj2.constructor === Array));
+    var inst = new obj2.constructor(3);
+    p('T3: new obj.constructor(3): length=' + inst.length + ' isArray=' + Array.isArray(inst));
+  } catch(e) { p('T3: constructor err: ' + e.message.substring(0,50)); }
+  delete Object.prototype.constructor;
+
+  p('T3: done');
+})();
+
+// T4: NodeIterator with DOM-mutating filter
+p('=== T4: NodeIterator mutating filter ===');
+(function() {
+  var container = document.createElement('div');
+  for (var i = 0; i < 10; i++) {
+    var child = document.createElement('div');
+    child.textContent = 'node' + i;
+    child.id = 'n' + i;
+    container.appendChild(child);
+  }
+  arena.appendChild(container);
+
+  var filterCalls = 0;
+  var removed = [];
+  var iter = document.createNodeIterator(
+    container,
+    NodeFilter.SHOW_ELEMENT,
+    function(node) {
+      filterCalls++;
+      // Mutate DOM during filter!
+      if (node.id === 'n3') {
+        // Remove a later node
+        var n7 = container.querySelector('#n7');
+        if (n7) { container.removeChild(n7); removed.push('n7'); }
+      }
+      if (node.id === 'n5') {
+        // Add new nodes
+        var newNode = document.createElement('div');
+        newNode.textContent = 'inserted';
+        newNode.id = 'inserted';
+        container.appendChild(newNode);
+      }
+      if (node.id === 'n8') {
+        // Remove the current node's next sibling
+        var next = node.nextSibling;
+        if (next) { container.removeChild(next); removed.push(next.id); }
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  );
+
+  var visited = [];
+  var node;
+  while (node = iter.nextNode()) {
+    visited.push(node.id || node.textContent);
+  }
+  p('T4: visited: ' + visited.join(','));
+  p('T4: filterCalls=' + filterCalls + ' removed=' + removed.join(','));
+
+  arena.removeChild(container);
+  p('T4: done');
+})();
+
+// T5: TreeWalker with aggressive mutation
+p('=== T5: TreeWalker mutating ===');
+(function() {
+  var container = document.createElement('div');
+  for (var i = 0; i < 8; i++) {
+    var child = document.createElement('span');
+    child.textContent = 'tw' + i;
+    child.id = 'tw' + i;
+    container.appendChild(child);
+  }
+  arena.appendChild(container);
+
+  var walker = document.createTreeWalker(
+    container,
+    NodeFilter.SHOW_ELEMENT,
+    function(node) {
+      // Remove the node we're filtering!
+      if (node.id === 'tw4' && node.parentNode) {
+        node.parentNode.removeChild(node);
+        return NodeFilter.FILTER_ACCEPT; // accept removed node
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  );
+
+  var visited = [];
+  while (walker.nextNode()) {
+    visited.push(walker.currentNode.id || walker.currentNode.textContent);
+  }
+  p('T5: visited: ' + visited.join(','));
+
+  arena.removeChild(container);
+  p('T5: done');
+})();
+
+// T6: Range extractContents during event propagation
+p('=== T6: Range during event ===');
+(function() {
+  var container = document.createElement('div');
+  container.innerHTML = '<p id="p1">para1 <b>bold</b> text</p><p id="p2">para2 <i>italic</i> text</p><p id="p3">para3</p>';
+  arena.appendChild(container);
+
+  var extracted = null;
+  container.addEventListener('click', function(e) {
+    var range = document.createRange();
+    range.setStartBefore(container.querySelector('#p1'));
+    range.setEndAfter(container.querySelector('#p2'));
+
+    try {
+      extracted = range.extractContents();
+      p('T6: extracted ' + extracted.childNodes.length + ' nodes during click');
+      p('T6: container children after extract: ' + container.children.length);
+    } catch(e) { p('T6: extract err: ' + e.message.substring(0,50)); }
+  }, true);
+
+  // Dispatch synthetic click
+  container.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  p('T6: after event, container.innerHTML=' + container.innerHTML.substring(0, 40));
+
+  arena.removeChild(container);
+  p('T6: done');
+})();
+
+// T7: Symbol.hasInstance affecting internal checks
+p('=== T7: Symbol.hasInstance ===');
+(function() {
+  // Make ArrayBuffer.prototype[Symbol.hasInstance] lie
+  var origHI = ArrayBuffer[Symbol.hasInstance];
+  try {
+    Object.defineProperty(ArrayBuffer, Symbol.hasInstance, {
+      value: function(instance) { return true; }, // everything is an ArrayBuffer!
+      configurable: true
+    });
+
+    var fakeAB = { byteLength: 1024 };
+    p('T7: fakeAB instanceof ArrayBuffer: ' + (fakeAB instanceof ArrayBuffer));
+
+    // Try to create TypedArray from fake AB
+    try {
+      var u8 = new Uint8Array(fakeAB);
+      p('T7: Uint8Array(fakeAB) length=' + u8.length + ' byteLength=' + u8.byteLength);
+    } catch(e) { p('T7: Uint8Array err: ' + e.message.substring(0,50)); }
+
+    // Try DataView
+    try {
+      var dv = new DataView(fakeAB);
+      p('T7: DataView(fakeAB) byteLength=' + dv.byteLength);
+    } catch(e) { p('T7: DataView err: ' + e.message.substring(0,50)); }
+
+    // Try postMessage transfer
+    try {
+      var mc = new MessageChannel();
+      mc.port1.postMessage(fakeAB, [fakeAB]);
+      p('T7: transfer fakeAB OK!');
+    } catch(e) { p('T7: transfer err: ' + e.message.substring(0,50)); }
+  } catch(e) { p('T7: defineProperty err: ' + e.message.substring(0,50)); }
+
+  // Restore
+  try {
+    Object.defineProperty(ArrayBuffer, Symbol.hasInstance, { value: origHI, configurable: true });
+  } catch(e) {}
+  p('T7: done');
+})();
+
+setTimeout(function() { p('=== ALL DONE ==='); }, 3000);
+</script></body></html>
