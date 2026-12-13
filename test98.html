@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html><head><title>v98 WebSQL+WebGPU</title>
+<style>body{background:#000;color:#0f0;font:11px monospace;white-space:pre-wrap;word-break:break-all}</style>
+</head><body>
+<div id="out"></div>
+<script>
+var o = document.getElementById('out');
+var l = '';
+function p(s) { l += s + '\n'; o.textContent = l; }
+p('BUILD:v98 Web SQL + WebGPU + SharedWorker + IDB');
+
+// ============================================
+// T1: WEB SQL DATABASE (SQLite attack surface)
+// ============================================
+p('');
+p('=== T1: Web SQL Database ===');
+(function() {
+  p('openDatabase: ' + (typeof openDatabase));
+  if (typeof openDatabase === 'undefined') { p('T1: NOT AVAILABLE'); return; }
+
+  try {
+    var db = openDatabase('testdb', '1.0', 'test', 1024*1024);
+    p('T1: DB opened! name=' + db.version);
+
+    // Create table
+    db.transaction(function(tx) {
+      tx.executeSql('CREATE TABLE IF NOT EXISTS t1 (id INTEGER PRIMARY KEY, data TEXT, num REAL)');
+      p('T1: table created');
+
+      // Insert data
+      tx.executeSql('INSERT INTO t1 VALUES (1, "hello", 3.14)');
+      tx.executeSql('INSERT INTO t1 VALUES (2, "world", 2.72)');
+      p('T1: data inserted');
+
+      // Query
+      tx.executeSql('SELECT * FROM t1', [], function(tx, rs) {
+        p('T1: SELECT rows=' + rs.rows.length);
+        for (var i = 0; i < rs.rows.length; i++) {
+          p('  row[' + i + ']: ' + JSON.stringify(rs.rows.item(i)));
+        }
+      });
+
+      // SQLite version
+      tx.executeSql('SELECT sqlite_version()', [], function(tx, rs) {
+        p('T1: SQLite version = ' + rs.rows.item(0)['sqlite_version()']);
+      });
+
+      // Try SQLite-specific features that have had bugs
+      // FTS (Full Text Search) - historically buggy
+      tx.executeSql('CREATE VIRTUAL TABLE IF NOT EXISTS ft USING fts3(content TEXT)', [], function() {
+        p('T1: FTS3 available!');
+        tx.executeSql('INSERT INTO ft VALUES ("test fts content")', [], function() {
+          tx.executeSql('SELECT * FROM ft WHERE content MATCH "test"', [], function(tx, rs) {
+            p('T1: FTS3 MATCH works, rows=' + rs.rows.length);
+          });
+        });
+      }, function(tx, err) { p('T1: FTS3 err: ' + err.message.substring(0,60)); });
+
+      // FTS5
+      tx.executeSql('CREATE VIRTUAL TABLE IF NOT EXISTS ft5 USING fts5(content)', [], function() {
+        p('T1: FTS5 available!');
+      }, function(tx, err) { p('T1: FTS5: ' + err.message.substring(0,60)); });
+
+      // RTREE
+      tx.executeSql('CREATE VIRTUAL TABLE IF NOT EXISTS rt USING rtree(id, x1, x2, y1, y2)', [], function() {
+        p('T1: RTREE available!');
+      }, function(tx, err) { p('T1: RTREE: ' + err.message.substring(0,60)); });
+
+      // JSON functions
+      tx.executeSql("SELECT json_extract('{\"a\":1}', '$.a')", [], function(tx, rs) {
+        p('T1: json_extract = ' + rs.rows.item(0)["json_extract('{\"a\":1}', '$.a')"]);
+      }, function(tx, err) { p('T1: JSON: ' + err.message.substring(0,60)); });
+
+      // Window functions
+      tx.executeSql('SELECT id, row_number() OVER (ORDER BY id) as rn FROM t1', [], function(tx, rs) {
+        p('T1: window functions work');
+      }, function(tx, err) { p('T1: window fn: ' + err.message.substring(0,60)); });
+
+      // Recursive CTE
+      tx.executeSql('WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x<5) SELECT * FROM cnt', [],
+        function(tx, rs) { p('T1: recursive CTE works, rows=' + rs.rows.length); },
+        function(tx, err) { p('T1: CTE: ' + err.message.substring(0,60)); });
+
+      // Very long string
+      var longStr = '';
+      for (var i = 0; i < 1000; i++) longStr += 'ABCDEFGHIJ';
+      tx.executeSql('INSERT INTO t1 VALUES (3, ?, 0)', [longStr], function() {
+        p('T1: 10KB string inserted OK');
+      }, function(tx, err) { p('T1: long str: ' + err.message.substring(0,60)); });
+
+      // SQL injection patterns (testing parser robustness)
+      tx.executeSql("SELECT * FROM t1 WHERE data = ''; DROP TABLE t1; --'", [],
+        function(tx, rs) { p('T1: injection test OK, rows=' + rs.rows.length); },
+        function(tx, err) { p('T1: injection blocked: ' + err.message.substring(0,60)); });
+
+      // Printf/format string
+      tx.executeSql("SELECT printf('%s %s %s %s %s', 'a','b','c','d','e')", [], function(tx, rs) {
+        p('T1: printf = ' + rs.rows.item(0)["printf('%s %s %s %s %s', 'a','b','c','d','e')"]);
+      }, function(tx, err) { p('T1: printf: ' + err.message.substring(0,60)); });
+
+      // ATTACH (can we access other databases?)
+      tx.executeSql("ATTACH DATABASE ':memory:' AS mem", [], function() {
+        p('T1: ATTACH works!');
+      }, function(tx, err) { p('T1: ATTACH: ' + err.message.substring(0,60)); });
+
+      // Collation
+      tx.executeSql("SELECT * FROM t1 ORDER BY data COLLATE NOCASE", [], function(tx, rs) {
+        p('T1: COLLATE works');
+      }, function(tx, err) { p('T1: COLLATE: ' + err.message.substring(0,60)); });
+
+      // GLOB and LIKE patterns
+      tx.executeSql("SELECT * FROM t1 WHERE data GLOB '*llo'", [], function(tx, rs) {
+        p('T1: GLOB works, rows=' + rs.rows.length);
+      }, function(tx, err) { p('T1: GLOB: ' + err.message.substring(0,60)); });
+
+    }, function(err) { p('T1 tx err: ' + err.message); });
+
+    // Cleanup
+    setTimeout(function() {
+      db.transaction(function(tx) {
+        tx.executeSql('DROP TABLE IF EXISTS t1');
+        tx.executeSql('DROP TABLE IF EXISTS ft');
+        tx.executeSql('DROP TABLE IF EXISTS ft5');
+        tx.executeSql('DROP TABLE IF EXISTS rt');
+        p('T1: cleanup done');
+      });
+    }, 2000);
+
+  } catch(e) { p('T1 err: ' + e.message); }
+})();
+
+// ============================================
+// T2: WebGPU
+// ============================================
+p('');
+p('=== T2: WebGPU ===');
+(function() {
+  p('navigator.gpu: ' + (typeof navigator.gpu));
+  p('GPUBuffer: ' + (typeof GPUBuffer));
+  p('GPUDevice: ' + (typeof GPUDevice));
+  p('GPUAdapter: ' + (typeof GPUAdapter));
+  p('GPUQueue: ' + (typeof GPUQueue));
+  p('GPUTexture: ' + (typeof GPUTexture));
+  p('GPUCommandEncoder: ' + (typeof GPUCommandEncoder));
+  p('GPUShaderModule: ' + (typeof GPUShaderModule));
+  p('GPURenderPipeline: ' + (typeof GPURenderPipeline));
+  p('GPUComputePipeline: ' + (typeof GPUComputePipeline));
+  p('GPUBindGroup: ' + (typeof GPUBindGroup));
+  p('GPUSampler: ' + (typeof GPUSampler));
+
+  if (navigator.gpu) {
+    p('T2: navigator.gpu exists! Requesting adapter...');
+    navigator.gpu.requestAdapter().then(function(adapter) {
+      if (!adapter) { p('T2: adapter=null'); return; }
+      p('T2: ADAPTER FOUND! name=' + (adapter.name || 'unknown'));
+      p('T2: features: ' + Array.from(adapter.features).join(','));
+      return adapter.requestDevice();
+    }).then(function(device) {
+      if (!device) { p('T2: device=null'); return; }
+      p('T2: DEVICE OBTAINED!');
+      p('T2: label=' + device.label);
+
+      // Try creating a buffer
+      try {
+        var buf = device.createBuffer({ size: 256, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        p('T2: buffer created! size=' + buf.size);
+        buf.destroy();
+      } catch(e) { p('T2: buffer err: ' + e.message.substring(0,60)); }
+
+    }).catch(function(e) { p('T2: GPU err: ' + e.message.substring(0,60)); });
+  } else {
+    p('T2: No navigator.gpu');
+  }
+})();
+
+// ============================================
+// T3: SharedWorker
+// ============================================
+p('');
+p('=== T3: SharedWorker ===');
+(function() {
+  p('SharedWorker: ' + (typeof SharedWorker));
+  if (typeof SharedWorker === 'undefined') { p('T3: NOT AVAILABLE'); return; }
+
+  try {
+    // Create a SharedWorker with inline code via Blob URL
+    var code = 'onconnect = function(e) { var port = e.ports[0]; port.postMessage("alive"); port.onmessage = function(m) { port.postMessage("echo:" + m.data); }; };';
+    var blob = new Blob([code], {type: 'application/javascript'});
+    var url = URL.createObjectURL(blob);
+    var sw = new SharedWorker(url);
+    p('T3: SharedWorker created');
+
+    sw.port.onmessage = function(e) {
+      p('T3: msg from worker: ' + e.data);
+    };
+    sw.onerror = function(e) {
+      p('T3: worker error: ' + (e.message || 'unknown'));
+    };
+    sw.port.start();
+    sw.port.postMessage('ping');
+    p('T3: message sent');
+
+    setTimeout(function() {
+      // Try creating a second connection
+      try {
+        var sw2 = new SharedWorker(url);
+        sw2.port.onmessage = function(e) { p('T3: sw2 msg: ' + e.data); };
+        sw2.port.start();
+        sw2.port.postMessage('ping2');
+        p('T3: second connection sent');
+      } catch(e) { p('T3: sw2 err: ' + e.message.substring(0,60)); }
+    }, 500);
+
+  } catch(e) { p('T3 err: ' + e.message.substring(0,60)); }
+})();
+
+// ============================================
+// T4: IndexedDB
+// ============================================
+p('');
+p('=== T4: IndexedDB ===');
+(function() {
+  p('indexedDB: ' + (typeof indexedDB));
+  p('window.indexedDB: ' + (typeof window.indexedDB));
+  p('IDBFactory: ' + (typeof IDBFactory));
+  p('webkitIndexedDB: ' + (typeof webkitIndexedDB));
+
+  var idb = window.indexedDB || window.webkitIndexedDB;
+  if (!idb) { p('T4: NOT AVAILABLE'); return; }
+
+  try {
+    var req = idb.open('testdb', 1);
+    req.onupgradeneeded = function(e) {
+      var db = e.target.result;
+      var store = db.createObjectStore('items', {keyPath: 'id'});
+      store.createIndex('name', 'name', {unique: false});
+      p('T4: DB created with store');
+    };
+    req.onsuccess = function(e) {
+      var db = e.target.result;
+      p('T4: DB opened! version=' + db.version + ' stores=' + db.objectStoreNames.length);
+
+      var tx = db.transaction('items', 'readwrite');
+      var store = tx.objectStore('items');
+      store.put({id: 1, name: 'test', data: new ArrayBuffer(100)});
+      store.put({id: 2, name: 'test2', data: 'hello'});
+      tx.oncomplete = function() { p('T4: data written'); };
+      tx.onerror = function(e) { p('T4: tx err: ' + e.target.error); };
+
+      // Cleanup
+      setTimeout(function() { idb.deleteDatabase('testdb'); }, 2000);
+    };
+    req.onerror = function(e) { p('T4: open err: ' + e.target.error); };
+  } catch(e) { p('T4 err: ' + e.message.substring(0,60)); }
+})();
+
+// ============================================
+// T5: Application Cache
+// ============================================
+p('');
+p('=== T5: ApplicationCache ===');
+(function() {
+  p('applicationCache: ' + (typeof applicationCache));
+  if (typeof applicationCache !== 'undefined') {
+    try {
+      p('T5: status=' + applicationCache.status);
+      p('T5: UNCACHED=0,IDLE=1,CHECKING=2,DOWNLOADING=3,UPDATEREADY=4,OBSOLETE=5');
+    } catch(e) { p('T5 err: ' + e.message.substring(0,60)); }
+  }
+})();
+
+setTimeout(function() { p(''); p('=== ALL DONE ==='); }, 4000);
+</script></body></html>
