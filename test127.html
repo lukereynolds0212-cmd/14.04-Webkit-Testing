@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html><head><title>v127 slow reclaim</title>
+<style>body{background:#000;color:#0f0;font:11px monospace;white-space:pre-wrap;word-break:break-all}</style>
+</head><body>
+<div id="out"></div>
+<script>
+var o = document.getElementById('out');
+var l = '';
+function p(s) { l += s + '\n'; o.textContent = l; }
+p('BUILD:v127 slow reclaim — no port hold');
+
+var tests = [];
+function next() {
+  if (tests.length) tests.shift()();
+}
+
+// ========================================================
+// T1: Transfer via structuredClone, DON'T forward to port
+// Just null the clone — backing store only held by clone
+// ========================================================
+tests.push(function() {
+  p('');
+  p('=== T1: No port — null clone + GC pressure ===');
+  try {
+    var SIZE = 400;
+    var ab = new ArrayBuffer(SIZE);
+    var ta = new Float64Array(ab);
+    for (var i = 0; i < 50; i++) ta[i] = 11110 + i;
+
+    var compCount = 0;
+    var collected = false;
+    var fr = new FinalizationRegistry(function() { collected = true; });
+    var weakAlive = null;
+
+    ta.sort(function(a, b) {
+      compCount++;
+
+      if (compCount === 3) {
+        var clone = structuredClone(ab, {transfer: [ab]});
+        fr.register(clone, 'clone-bs');
+        var wr = new WeakRef(clone);
+        clone = null;
+
+        for (var k = 0; k < 2000; k++) {
+          var tmp = new ArrayBuffer(400);
+        }
+        weakAlive = (wr.deref() !== undefined);
+      }
+
+      return a - b;
+    });
+
+    p('T1: comps=' + compCount + ' weakAlive=' + weakAlive + ' collected=' + collected);
+
+    var spray = [];
+    for (var k = 0; k < 500; k++) {
+      spray.push(new ArrayBuffer(SIZE));
+    }
+
+    var found = 0;
+    var sortData = [];
+    for (var i = 0; i < spray.length; i++) {
+      var sv = new Float64Array(spray[i]);
+      for (var j = 0; j < 50; j++) {
+        if (sv[j] !== 0) {
+          found++;
+          if (sv[j] >= 11110 && sv[j] <= 11159) {
+            sortData.push('s[' + i + '][' + j + ']=' + sv[j]);
+          }
+        }
+      }
+    }
+    p('T1: spray=' + spray.length + ' non-zero=' + found + ' sortData=' + sortData.length);
+    if (sortData.length > 0) {
+      for (var f = 0; f < Math.min(10, sortData.length); f++) p('  ' + sortData[f]);
+      p('T1: *** SORT DATA IN SPRAY ***');
+    }
+  } catch(e) { p('T1 err: ' + e.message.substring(0,80)); }
+  setTimeout(next, 500);
+});
+
+// ========================================================
+// T2: No port + delayed GC checks over 2.5s
+// ========================================================
+tests.push(function() {
+  p('');
+  p('=== T2: No port + delayed GC check ===');
+  try {
+    var SIZE = 400;
+    var ab = new ArrayBuffer(SIZE);
+    var ta = new Float64Array(ab);
+    for (var i = 0; i < 50; i++) ta[i] = 22220 + i;
+
+    var collected = false;
+    var fr = new FinalizationRegistry(function() { collected = true; });
+    var compCount = 0;
+
+    ta.sort(function(a, b) {
+      compCount++;
+      if (compCount === 3) {
+        var clone = structuredClone(ab, {transfer: [ab]});
+        fr.register(clone, 'clone');
+        clone = null;
+      }
+      return a - b;
+    });
+
+    p('T2: sort done, comps=' + compCount + ' collected=' + collected);
+
+    var checkCount = 0;
+    function checkGC() {
+      checkCount++;
+      for (var k = 0; k < 500; k++) {
+        var tmp = new ArrayBuffer(400);
+      }
+      p('T2: check ' + checkCount + ' collected=' + collected);
+      if (!collected && checkCount < 5) {
+        setTimeout(checkGC, 500);
+      } else {
+        var spray = [];
+        for (var k = 0; k < 500; k++) {
+          spray.push(new ArrayBuffer(SIZE));
+        }
+        var found = 0;
+        for (var i = 0; i < spray.length; i++) {
+          var sv = new Float64Array(spray[i]);
+          for (var j = 0; j < 50; j++) {
+            if (sv[j] !== 0) found++;
+          }
+        }
+        p('T2: final collected=' + collected + ' spray non-zero=' + found);
+        next();
+      }
+    }
+    checkGC();
+    return;
+  } catch(e) { p('T2 err: ' + e.message.substring(0,80)); }
+  next();
+});
+
+// ========================================================
+// T3: postMessage ab directly, close both ports immediately
+// ========================================================
+tests.push(function() {
+  p('');
+  p('=== T3: Direct postMessage + close ports ===');
+  try {
+    var SIZE = 400;
+    var ab = new ArrayBuffer(SIZE);
+    var ta = new Float64Array(ab);
+    for (var i = 0; i < 50; i++) ta[i] = 33330 + i;
+
+    var compCount = 0;
+    var collected = false;
+    var fr = new FinalizationRegistry(function() { collected = true; });
+
+    ta.sort(function(a, b) {
+      compCount++;
+
+      if (compCount === 3) {
+        var ch = new MessageChannel();
+        fr.register(ch.port2, 'port2');
+        ch.port1.postMessage(ab, [ab]);
+        ch.port1.close();
+        ch.port2.close();
+        ch = null;
+
+        for (var k = 0; k < 2000; k++) {
+          var tmp = new ArrayBuffer(400);
+        }
+      }
+
+      return a - b;
+    });
+
+    p('T3: comps=' + compCount + ' collected=' + collected);
+
+    var spray = [];
+    for (var k = 0; k < 500; k++) spray.push(new ArrayBuffer(SIZE));
+    var found = 0;
+    for (var i = 0; i < spray.length; i++) {
+      var sv = new Float64Array(spray[i]);
+      for (var j = 0; j < 50; j++) {
+        if (sv[j] !== 0) found++;
+      }
+    }
+    p('T3: spray non-zero=' + found);
+  } catch(e) { p('T3 err: ' + e.message.substring(0,80)); }
+  setTimeout(next, 500);
+});
+
+// ========================================================
+// T4: Small buffer + delayed spray after 2s
+// ========================================================
+tests.push(function() {
+  p('');
+  p('=== T4: 80-byte buffer + 2s delay ===');
+  try {
+    var SIZE = 80;
+    var ab = new ArrayBuffer(SIZE);
+    var ta = new Float64Array(ab);
+    for (var i = 0; i < 10; i++) ta[i] = 44440 + i;
+
+    var compCount = 0;
+    var collected = false;
+    var fr = new FinalizationRegistry(function() {
+      collected = true;
+      p('T4: *** FinalizationRegistry FIRED ***');
+    });
+
+    ta.sort(function(a, b) {
+      compCount++;
+      if (compCount === 3) {
+        var clone = structuredClone(ab, {transfer: [ab]});
+        fr.register(clone, 'clone');
+        clone = null;
+      }
+      return a - b;
+    });
+
+    p('T4: sort done, comps=' + compCount);
+
+    setTimeout(function() {
+      for (var k = 0; k < 3000; k++) {
+        var tmp = new ArrayBuffer(80);
+      }
+      p('T4: after 2s, collected=' + collected);
+
+      var spray = [];
+      for (var k = 0; k < 1000; k++) spray.push(new ArrayBuffer(SIZE));
+      var found = 0;
+      var details = [];
+      for (var i = 0; i < spray.length; i++) {
+        var sv = new Float64Array(spray[i]);
+        for (var j = 0; j < sv.length; j++) {
+          if (sv[j] !== 0) {
+            found++;
+            if (details.length < 5) details.push('s[' + i + '][' + j + ']=' + sv[j]);
+          }
+        }
+      }
+      p('T4: spray=' + spray.length + ' non-zero=' + found);
+      if (details.length > 0) {
+        for (var d = 0; d < details.length; d++) p('  ' + details[d]);
+      }
+      next();
+    }, 2000);
+    return;
+  } catch(e) { p('T4 err: ' + e.message.substring(0,80)); }
+  next();
+});
+
+// ========================================================
+// T5: Read ta values after sort + transfer
+// ========================================================
+tests.push(function() {
+  p('');
+  p('=== T5: Read ta after sort + transfer ===');
+  try {
+    var SIZE = 400;
+    var ab = new ArrayBuffer(SIZE);
+    var ta = new Float64Array(ab);
+    for (var i = 0; i < 50; i++) ta[i] = 50 - i; // descending
+
+    var compCount = 0;
+
+    ta.sort(function(a, b) {
+      compCount++;
+      if (compCount === 3) {
+        var clone = structuredClone(ab, {transfer: [ab]});
+        clone = null;
+      }
+      return a - b;
+    });
+
+    p('T5: comps=' + compCount);
+    p('T5: ta.length=' + ta.length + ' buffer.byteLength=' + ta.buffer.byteLength);
+
+    var vals = [];
+    try {
+      for (var i = 0; i < Math.min(10, ta.length); i++) {
+        vals.push(ta[i]);
+      }
+      p('T5: ta[0..9]=' + vals.join(','));
+    } catch(e) {
+      p('T5: read threw: ' + e.message.substring(0,60));
+    }
+
+    try {
+      var dv = new DataView(ta.buffer);
+      p('T5: DataView OK, byteLen=' + dv.byteLength);
+    } catch(e) {
+      p('T5: DataView threw: ' + e.message.substring(0,60));
+    }
+  } catch(e) { p('T5 err: ' + e.message.substring(0,80)); }
+  setTimeout(next, 100);
+});
+
+// ========================================================
+// T6: Write to ta after sort, spray with 0xCC, check corruption
+// ========================================================
+tests.push(function() {
+  p('');
+  p('=== T6: Write to ta after sort + transfer ===');
+  try {
+    var SIZE = 400;
+    var ab = new ArrayBuffer(SIZE);
+    var ta = new Float64Array(ab);
+    for (var i = 0; i < 50; i++) ta[i] = 50 - i;
+
+    var compCount = 0;
+
+    ta.sort(function(a, b) {
+      compCount++;
+      if (compCount === 3) {
+        var clone = structuredClone(ab, {transfer: [ab]});
+        clone = null;
+      }
+      return a - b;
+    });
+
+    p('T6: sort done, comps=' + compCount);
+
+    // Spray with 0xCC canary
+    var spray = [];
+    for (var k = 0; k < 500; k++) {
+      var buf = new ArrayBuffer(SIZE);
+      var sv = new Uint8Array(buf);
+      for (var j = 0; j < SIZE; j++) sv[j] = 0xCC;
+      spray.push(buf);
+    }
+
+    // Write to detached ta
+    var writeThrew = false;
+    try {
+      for (var i = 0; i < 50; i++) {
+        ta[i] = 99990 + i;
+      }
+      p('T6: writes did NOT throw');
+    } catch(e) {
+      writeThrew = true;
+      p('T6: write threw: ' + e.message.substring(0,60));
+    }
+
+    // Check spray for corruption
+    var corrupted = 0;
+    var details = [];
+    for (var i = 0; i < spray.length; i++) {
+      var sv = new Uint8Array(spray[i]);
+      for (var j = 0; j < SIZE; j++) {
+        if (sv[j] !== 0xCC) {
+          corrupted++;
+          if (details.length < 5) {
+            details.push('s[' + i + '][' + j + ']=0x' + sv[j].toString(16));
+          }
+        }
+      }
+    }
+    p('T6: corrupted=' + corrupted + '/' + (spray.length * SIZE));
+    if (details.length > 0) {
+      for (var d = 0; d < details.length; d++) p('  ' + details[d]);
+      p('T6: *** WRITE-AFTER-FREE ***');
+    }
+  } catch(e) { p('T6 err: ' + e.message.substring(0,80)); }
+  setTimeout(next, 100);
+});
+
+// ========================================================
+// T7: Double transfer of same buffer
+// ========================================================
+tests.push(function() {
+  p('');
+  p('=== T7: Double transfer ===');
+  try {
+    var ab = new ArrayBuffer(400);
+    var ta = new Float64Array(ab);
+    for (var i = 0; i < 50; i++) ta[i] = 77770 + i;
+
+    var compCount = 0;
+
+    ta.sort(function(a, b) {
+      compCount++;
+      if (compCount === 3) {
+        var clone = structuredClone(ab, {transfer: [ab]});
+        clone = null;
+
+        try {
+          var clone2 = structuredClone(ab, {transfer: [ab]});
+          p('T7: 2nd transfer OK, byteLen=' + clone2.byteLength);
+        } catch(e) {
+          p('T7: 2nd transfer threw: ' + e.message.substring(0,60));
+        }
+      }
+      return a - b;
+    });
+
+    p('T7: comps=' + compCount);
+  } catch(e) { p('T7 err: ' + e.message.substring(0,80)); }
+  p('');
+  p('=== ALL DONE ===');
+});
+
+p('Starting tests...');
+setTimeout(next, 100);
+</script></body></html>
